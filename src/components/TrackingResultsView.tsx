@@ -193,6 +193,99 @@ export const TrackingResultsView: React.FC<TrackingResultsViewProps> = ({
     }
   };
 
+  const isErrorOrNotFound = !result.success || result.status === 'NOT FOUND' || result.status === 'UNKNOWN';
+
+  if (isErrorOrNotFound) {
+    return (
+      <div className="w-full max-w-2xl mx-auto space-y-5 pb-8 min-w-0">
+        {/* Navigation bar */}
+        <div className="flex items-center justify-between">
+          <button
+            onClick={onBack || onRescan}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white bg-slate-900 border border-slate-800 hover:bg-slate-800 min-h-[44px] transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>Back to Scanner</span>
+          </button>
+
+          <button
+            onClick={onRescan}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 active:bg-blue-700 min-h-[44px] transition-colors shadow-sm"
+          >
+            <span>Scan Another</span>
+          </button>
+        </div>
+
+        {/* Clear Error Card */}
+        <div className="p-6 sm:p-8 rounded-3xl bg-rose-950/30 border border-rose-500/40 shadow-2xl space-y-6 text-center">
+          <div className="w-16 h-16 rounded-2xl bg-rose-500/20 border border-rose-500/40 text-rose-400 mx-auto flex items-center justify-center shadow-lg shadow-rose-950/50">
+            <XCircle className="w-9 h-9" />
+          </div>
+
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-mono font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+              <span>TRACKING ID: {result.trackingId}</span>
+            </div>
+            <h2 className="text-xl sm:text-2xl font-extrabold text-white">
+              Shipment Record Not Found
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-300 max-w-md mx-auto leading-relaxed">
+              {result.message || 'Ekart Logistics database par is tracking number ka koi active record nahi mila.'}
+            </p>
+          </div>
+
+          {/* Diagnostic reasons box */}
+          <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800/80 text-left space-y-2.5 text-xs">
+            <div className="flex items-center gap-2 text-rose-400 font-semibold">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>Possible Reasons:</span>
+            </div>
+            <ul className="space-y-1.5 text-slate-300 text-[11px] list-disc list-inside leading-relaxed">
+              <li>
+                <strong>Pending Courier Handover:</strong> The merchant may have packed the item and printed the label, but Ekart courier has not performed the first pickup manifest scan yet.
+              </li>
+              <li>
+                <strong>Incorrect Tracking ID:</strong> Please verify that the scanned code is an Ekart courier AWB (starts with FMPC, FMPP, FM, or OD).
+              </li>
+              <li>
+                <strong>Product Packaging Barcode:</strong> The scanned code might belong to internal product retail packaging rather than the shipping label.
+              </li>
+            </ul>
+          </div>
+
+          {/* Action buttons */}
+          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            <button
+              onClick={onRescan}
+              className="flex-1 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white text-xs font-bold min-h-[46px] flex items-center justify-center gap-2 shadow-lg shadow-blue-500/20 transition-all"
+            >
+              <span>Scan Again With Camera</span>
+            </button>
+            <button
+              onClick={onBack || onRescan}
+              className="flex-1 py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold min-h-[46px] flex items-center justify-center gap-2 border border-slate-700 transition-all"
+            >
+              <span>Enter ID Manually</span>
+            </button>
+          </div>
+
+          {result.directTrackingUrl && (
+            <div className="pt-2">
+              <a
+                href={result.directTrackingUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[11px] text-slate-400 hover:text-cyan-400 underline transition-colors"
+              >
+                Verify on official Ekart Logistics portal ↗
+              </a>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const statusConfig = getStatusConfig(result.status, result.rawStatus, result.timeline);
 
   return (

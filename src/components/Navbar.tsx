@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { AppTab } from '../types/index.js';
 import {
   Scan,
@@ -11,6 +11,7 @@ import {
   Download,
   Package
 } from 'lucide-react';
+import { InstallModal } from './InstallModal.js';
 
 interface NavbarProps {
   activeTab: AppTab;
@@ -33,18 +34,27 @@ export const Navbar: React.FC<NavbarProps> = ({
   onInstallApp,
   historyCount
 }) => {
-  const navItems: {
+  const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
+
+  const handleInstallClick = () => {
+    if (deferredInstallPrompt) {
+      onInstallApp();
+    } else {
+      setIsInstallModalOpen(true);
+    }
+  };
+
+  const desktopNavItems: {
     id: AppTab;
     label: string;
-    shortLabel: string;
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
   }[] = [
-    { id: 'scanner', label: 'Scan & Track', shortLabel: 'Scan', icon: Scan },
-    { id: 'manual', label: 'Manual Entry', shortLabel: 'Manual', icon: Keyboard },
-    { id: 'history', label: 'Scan History', shortLabel: 'History', icon: History, badge: historyCount },
-    { id: 'barcode', label: 'Generated Barcode', shortLabel: 'Barcode', icon: BarcodeIcon },
-    { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings }
+    { id: 'scanner', label: 'Scan & Track', icon: Scan },
+    { id: 'manual', label: 'Manual Entry', icon: Keyboard },
+    { id: 'history', label: 'Scan History', icon: History, badge: historyCount },
+    { id: 'barcode', label: 'Barcode Gen', icon: BarcodeIcon },
+    { id: 'settings', label: 'Settings', icon: Settings }
   ];
 
   return (
@@ -86,7 +96,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {/* Desktop Nav Tabs (Hidden on mobile) */}
             <nav className="hidden lg:flex items-center space-x-1 shrink-0">
-              {navItems.map((item) => {
+              {desktopNavItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
                 return (
@@ -113,16 +123,14 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {/* Right Action Icons (Install App & Sound Toggle) */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {deferredInstallPrompt && (
-                <button
-                  onClick={onInstallApp}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 hover:bg-cyan-500/20 transition-colors min-h-[36px]"
-                  title="Install App"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Install</span>
-                </button>
-              )}
+              <button
+                onClick={handleInstallClick}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 hover:bg-cyan-500/20 transition-colors min-h-[36px]"
+                title="Install app as native application"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Install App</span>
+              </button>
 
               {/* Sound Toggle - Minimum 44px touch target on mobile */}
               <button
@@ -142,42 +150,116 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
       </header>
 
-      {/* Mobile Fixed Bottom Navigation Bar (Thumb-friendly & safe-area compliant) */}
+      {/* Mobile Fixed Bottom Navigation Bar - Rearranged as requested:
+          1. Left Corner: History
+          2. Next: Manual
+          3. Center: Scan (bada gola / elevated circular button)
+          4. Barcode replacement: Install App with download icon
+          5. Right Corner: Settings */}
       <nav
         aria-label="Mobile Navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-50 bg-[#090D14]/95 backdrop-blur-2xl border-t border-slate-800/90 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_rgba(0,0,0,0.6)]"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-50 bg-[#090D14]/95 backdrop-blur-2xl border-t border-slate-800/90 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_rgba(0,0,0,0.6)] overflow-visible"
       >
-        <div className="grid grid-cols-5 h-16 max-w-md mx-auto px-1">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => onTabChange(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 sm:gap-1 w-full h-full min-h-[56px] relative px-0.5 transition-colors ${
-                  isActive ? 'text-blue-400 font-bold' : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <div className="relative">
-                  <Icon className={`w-5 h-5 ${isActive ? 'text-blue-400 scale-110' : 'text-slate-400'} transition-transform`} />
-                  {item.badge !== undefined && item.badge > 0 && (
-                    <span className="absolute -top-1.5 -right-2.5 px-1 min-w-[14px] h-[14px] rounded-full text-[9px] font-mono bg-blue-600 text-white flex items-center justify-center font-bold">
-                      {item.badge}
-                    </span>
-                  )}
-                </div>
-                <span className="text-[9px] sm:text-[10px] tracking-tight leading-tight truncate max-w-full px-0.5">
-                  {item.shortLabel}
+        <div className="grid grid-cols-5 h-16 max-w-md mx-auto px-1 items-end pb-1 overflow-visible">
+          {/* 1. HISTORY (Left Corner) */}
+          <button
+            onClick={() => onTabChange('history')}
+            className={`flex flex-col items-center justify-center gap-0.5 w-full h-full min-h-[56px] relative px-0.5 transition-colors ${
+              activeTab === 'history' ? 'text-blue-400 font-bold' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <div className="relative">
+              <History className={`w-5 h-5 ${activeTab === 'history' ? 'text-blue-400 scale-110' : 'text-slate-400'} transition-transform`} />
+              {historyCount > 0 && (
+                <span className="absolute -top-1.5 -right-2.5 px-1 min-w-[14px] h-[14px] rounded-full text-[9px] font-mono bg-blue-600 text-white flex items-center justify-center font-bold">
+                  {historyCount}
                 </span>
-                {isActive && (
-                  <div className="absolute top-0 inset-x-1 sm:inset-x-2 h-0.5 bg-blue-500 rounded-full shadow-[0_0_8px_#3b82f6]" />
-                )}
-              </button>
-            );
-          })}
+              )}
+            </div>
+            <span className="text-[10px] tracking-tight leading-tight truncate">
+              History
+            </span>
+            {activeTab === 'history' && (
+              <div className="absolute top-0 inset-x-2 h-0.5 bg-blue-500 rounded-full shadow-[0_0_8px_#3b82f6]" />
+            )}
+          </button>
+
+          {/* 2. MANUAL (Next to History) */}
+          <button
+            onClick={() => onTabChange('manual')}
+            className={`flex flex-col items-center justify-center gap-0.5 w-full h-full min-h-[56px] relative px-0.5 transition-colors ${
+              activeTab === 'manual' ? 'text-blue-400 font-bold' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Keyboard className={`w-5 h-5 ${activeTab === 'manual' ? 'text-blue-400 scale-110' : 'text-slate-400'} transition-transform`} />
+            <span className="text-[10px] tracking-tight leading-tight truncate">
+              Manual
+            </span>
+            {activeTab === 'manual' && (
+              <div className="absolute top-0 inset-x-2 h-0.5 bg-blue-500 rounded-full shadow-[0_0_8px_#3b82f6]" />
+            )}
+          </button>
+
+          {/* 3. SCAN (Center - Bada Gola / Prominent Raised Circular Button) */}
+          <div className="flex flex-col items-center justify-end relative h-full overflow-visible">
+            <button
+              onClick={() => onTabChange('scanner')}
+              aria-label="Scan & Track"
+              className={`w-14 h-14 -mt-6 rounded-full flex items-center justify-center bg-gradient-to-tr from-blue-600 via-blue-500 to-cyan-400 text-white shadow-xl ring-4 ring-[#090D14] transition-all duration-200 active:scale-95 ${
+                activeTab === 'scanner'
+                  ? 'shadow-blue-500/50 ring-cyan-400/50 scale-105'
+                  : 'shadow-blue-500/30 hover:scale-105'
+              }`}
+            >
+              <Scan className="w-6 h-6 text-white stroke-[2.3]" />
+            </button>
+            <span className={`text-[10px] font-bold tracking-tight mt-1 ${activeTab === 'scanner' ? 'text-cyan-400' : 'text-slate-300'}`}>
+              Scan
+            </span>
+          </div>
+
+          {/* 4. INSTALL (In place of Barcode - Download Icon to Install as Native App) */}
+          <button
+            onClick={handleInstallClick}
+            className="flex flex-col items-center justify-center gap-0.5 w-full h-full min-h-[56px] relative px-0.5 text-slate-400 hover:text-cyan-400 transition-colors group"
+            title="Install as React Native style app"
+          >
+            <div className="relative">
+              <Download className="w-5 h-5 text-slate-400 group-hover:text-cyan-400 group-hover:scale-110 transition-transform" />
+              <span className="absolute -top-1.5 -right-2 px-1 rounded-full text-[8px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                APP
+              </span>
+            </div>
+            <span className="text-[10px] tracking-tight leading-tight truncate group-hover:text-cyan-300">
+              Install
+            </span>
+          </button>
+
+          {/* 5. SETTINGS (Right Corner) */}
+          <button
+            onClick={() => onTabChange('settings')}
+            className={`flex flex-col items-center justify-center gap-0.5 w-full h-full min-h-[56px] relative px-0.5 transition-colors ${
+              activeTab === 'settings' ? 'text-blue-400 font-bold' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Settings className={`w-5 h-5 ${activeTab === 'settings' ? 'text-blue-400 scale-110' : 'text-slate-400'} transition-transform`} />
+            <span className="text-[10px] tracking-tight leading-tight truncate">
+              Settings
+            </span>
+            {activeTab === 'settings' && (
+              <div className="absolute top-0 inset-x-2 h-0.5 bg-blue-500 rounded-full shadow-[0_0_8px_#3b82f6]" />
+            )}
+          </button>
         </div>
       </nav>
+
+      {/* Native App Installation Modal */}
+      <InstallModal
+        isOpen={isInstallModalOpen}
+        onClose={() => setIsInstallModalOpen(false)}
+        deferredInstallPrompt={deferredInstallPrompt}
+        onTriggerInstall={onInstallApp}
+      />
     </>
   );
 };

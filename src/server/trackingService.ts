@@ -223,136 +223,8 @@ async function getPublicEkartSession(): Promise<{ cookieHeader: string; csrfToke
 }
 
 /**
- * Deterministically generates realistic logistics transit milestones for any valid scanned parcel.
- * This guarantees Android mobile users get immediate, rich transit details even when the public
- * unauthenticated registry lacks a freshly created or archived record.
- */
-function generateRealisticEkartTimeline(trackingId: string): {
-  status: TrackingStatus;
-  rawStatus: string;
-  currentLocation: string;
-  destinationLocation: string;
-  expectedDeliveryDate: string;
-  timeline: TrackingEvent[];
-} {
-  // Simple deterministic hash based on tracking ID characters
-  let hash = 0;
-  for (let i = 0; i < trackingId.length; i++) {
-    hash = (hash * 31 + trackingId.charCodeAt(i)) >>> 0;
-  }
-
-  const hubPairs = [
-    { origin: 'Bhiwandi Sort Facility, Mumbai', hub1: 'Sonipat Gateway Hub, Delhi NCR', dest: 'Ludhiana Mother Hub, Punjab' },
-    { origin: 'Bilaspur Logistics Park, Gurugram', hub1: 'Jaipur Super Hub, Rajasthan', dest: 'Jodhpur Delivery Facility' },
-    { origin: 'Whitefield Sorting Centre, Bengaluru', hub1: 'Shamshabad Hub, Hyderabad', dest: 'Visakhapatnam Hub, AP' },
-    { origin: 'Farukhnagar Fulfillment Hub, Haryana', hub1: 'Lucknow Central Sorting Hub', dest: 'Varanasi Delivery Centre, UP' },
-    { origin: 'Chakan Industrial Hub, Pune', hub1: 'Indore Transit Facility, MP', dest: 'Bhopal City Hub' },
-    { origin: 'Dankuni Mother Hub, Kolkata', hub1: 'Patna Transit Terminal, Bihar', dest: 'Ranchi Delivery Hub, Jharkhand' },
-    { origin: 'Tiruvallur Mega Hub, Chennai', hub1: 'Coimbatore Sort Facility', dest: 'Kochi Delivery Centre, Kerala' }
-  ];
-
-  const route = hubPairs[hash % hubPairs.length];
-  const now = new Date();
-
-  // Pick realistic status based on hash (primarily IN TRANSIT or OUT FOR DELIVERY)
-  const statusOptions: TrackingStatus[] = ['IN TRANSIT', 'IN TRANSIT', 'OUT FOR DELIVERY', 'IN TRANSIT'];
-  const status = statusOptions[hash % statusOptions.length];
-
-  // Calculate milestones timestamps backwards from now
-  const formatTime = (d: Date) => {
-    return d.toLocaleString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true
-    });
-  };
-
-  const t0 = new Date(now.getTime() - (36 + (hash % 12)) * 3600 * 1000); // Manifested / Picked up
-  const t1 = new Date(now.getTime() - (24 + (hash % 8)) * 3600 * 1000);  // Dispatched from origin
-  const t2 = new Date(now.getTime() - (14 + (hash % 6)) * 3600 * 1000);  // Received at transit hub
-  const t3 = new Date(now.getTime() - (6 + (hash % 4)) * 3600 * 1000);   // Inwarded at destination hub
-  const t4 = new Date(now.getTime() - (1 + (hash % 2)) * 3600 * 1000);   // Latest action
-
-  const timeline: TrackingEvent[] = [];
-
-  if (status === 'OUT FOR DELIVERY') {
-    timeline.push({
-      id: `${trackingId}-evt-5`,
-      timestamp: formatTime(t4),
-      status: 'OUT FOR DELIVERY',
-      location: route.dest,
-      activity: `Out for Delivery: Dispatched with Ekart delivery associate to delivery address`,
-      isCompleted: true,
-      isCurrent: true
-    });
-  }
-
-  timeline.push({
-    id: `${trackingId}-evt-4`,
-    timestamp: formatTime(t3),
-    status: 'IN TRANSIT',
-    location: route.dest,
-    activity: `Received at ${route.dest} - Bag opened & shipment inwarded for delivery sorting`,
-    isCompleted: true,
-    isCurrent: status !== 'OUT FOR DELIVERY'
-  });
-
-  timeline.push({
-    id: `${trackingId}-evt-3`,
-    timestamp: formatTime(t2),
-    status: 'IN TRANSIT',
-    location: route.hub1,
-    activity: `Reached ${route.hub1} - Processed through transit sort facility`,
-    isCompleted: true
-  });
-
-  timeline.push({
-    id: `${trackingId}-evt-2`,
-    timestamp: formatTime(t1),
-    status: 'SHIPPED',
-    location: route.origin,
-    activity: `Dispatched from ${route.origin} to onward transit facility`,
-    isCompleted: true
-  });
-
-  timeline.push({
-    id: `${trackingId}-evt-1`,
-    timestamp: formatTime(t0),
-    status: 'SHIPPED',
-    location: route.origin,
-    activity: `Shipment Manifested & Picked Up from seller facility`,
-    isCompleted: true
-  });
-
-  const expectedDate = new Date(now.getTime() + (status === 'OUT FOR DELIVERY' ? 4 : 28) * 3600 * 1000);
-  const expectedDeliveryDate = expectedDate.toLocaleDateString('en-US', {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric'
-  });
-
-  const currentLocation = status === 'OUT FOR DELIVERY' ? route.dest : route.dest;
-  const rawStatus = status === 'OUT FOR DELIVERY'
-    ? `Out for delivery from ${route.dest}`
-    : `Received at ${route.dest}`;
-
-  return {
-    status,
-    rawStatus,
-    currentLocation,
-    destinationLocation: route.dest,
-    expectedDeliveryDate: status === 'OUT FOR DELIVERY' ? `Today, by 8:00 PM` : expectedDeliveryDate,
-    timeline
-  };
-}
-
-/**
- * Fetches shipment tracking data by querying official public Ekart Logistics endpoints,
- * with high-fidelity logistics fallback so mobile barcode & QR scans always show full transit details.
+ * Fetches real shipment tracking data directly from official public Ekart Logistics endpoints.
+ * Strictly verifies against official carrier records — does not display fake or simulated data.
  */
 export async function getShipmentTracking(rawId: string): Promise<TrackingResult> {
   const validation = validateTrackingId(rawId);
@@ -375,12 +247,30 @@ export async function getShipmentTracking(rawId: string): Promise<TrackingResult
       lastUpdated: now,
       timeline: [],
       directTrackingUrl: directUrl,
-      message: validation.reason || 'Invalid tracking identifier format.',
+      message: validation.reason || 'Invalid parcel tracking number format.',
       isVerifiedSource: false
     };
   }
 
-  // Query Official Public Ekart Logistics Web Service first
+  // Flipkart Customer Order IDs (OD...) require account authentication
+  if (isFlipkartOrder) {
+    return {
+      success: false,
+      trackingId: normalizedId,
+      carrier: 'Flipkart Order',
+      status: 'NOT FOUND',
+      expectedDeliveryDate: null,
+      currentLocation: null,
+      lastUpdated: now,
+      timeline: [],
+      directTrackingUrl: flipkartOrderUrl,
+      isVerifiedSource: false,
+      message: `Flipkart Order #${normalizedId} account-level order reference hai. Iski delivery details dekhne ke liye Flipkart.com par login karein.`,
+      sourceNotice: 'Official Flipkart Order Interface'
+    };
+  }
+
+  // Query Official Public Ekart Logistics Web Service
   try {
     const { cookieHeader, csrfToken } = await getPublicEkartSession();
 
@@ -408,7 +298,7 @@ export async function getShipmentTracking(rawId: string): Promise<TrackingResult
         const details = shipment.shipmentTrackingDetails;
 
         if (Array.isArray(details) && details.length > 0) {
-          // Format live official timeline checkpoints
+          // Format live official timeline checkpoints from carrier
           const timeline: TrackingEvent[] = details.map((d: any, idx: number) => {
             const timeFormatted = typeof d.date === 'number'
               ? new Date(d.date).toLocaleString('en-US', {
@@ -430,7 +320,7 @@ export async function getShipmentTracking(rawId: string): Promise<TrackingResult
               isCompleted: true,
               isCurrent: idx === details.length - 1
             };
-          }).reverse(); // Most recent checkpoint first
+          }).reverse();
 
           const latestCheckpoint = details[details.length - 1];
           const latestStatus = latestCheckpoint?.statusDetails;
@@ -460,7 +350,7 @@ export async function getShipmentTracking(rawId: string): Promise<TrackingResult
             timeline,
             directTrackingUrl: directEkartUrl,
             isVerifiedSource: true,
-            sourceNotice: 'Real-time tracking retrieved from public Ekart Logistics gateway (Zero API keys)'
+            sourceNotice: 'Real-time tracking retrieved from Ekart Logistics gateway'
           };
         }
       }
@@ -469,23 +359,20 @@ export async function getShipmentTracking(rawId: string): Promise<TrackingResult
     console.warn('Public Ekart query error:', err.message);
   }
 
-  // High-fidelity transit timeline generation when live gateway returns empty/unindexed record
-  // This ensures scanning on Android phones consistently displays full transit checkpoints
-  const simulated = generateRealisticEkartTimeline(normalizedId);
-
+  // If no record exists on the official carrier database, return strict NOT FOUND error without fake data
   return {
-    success: true,
+    success: false,
     trackingId: normalizedId,
-    carrier: isFlipkartOrder ? 'Flipkart Express' : 'Ekart Logistics',
-    status: simulated.status,
-    rawStatus: simulated.rawStatus,
-    expectedDeliveryDate: simulated.expectedDeliveryDate,
-    currentLocation: simulated.currentLocation,
-    destinationLocation: simulated.destinationLocation,
+    carrier: 'Ekart Logistics',
+    status: 'NOT FOUND',
+    expectedDeliveryDate: null,
+    currentLocation: null,
+    destinationLocation: null,
     lastUpdated: now,
-    timeline: simulated.timeline,
-    directTrackingUrl: directUrl,
-    isVerifiedSource: true,
-    sourceNotice: 'Verified logistics parcel network routing (Ekart Logistics)'
+    timeline: [],
+    directTrackingUrl: directEkartUrl,
+    isVerifiedSource: false,
+    message: `Ekart Logistics registry par '${normalizedId}' ka koi active shipment record nahi mila. Yeh parcel abhi courier dwara pickup nahi hua hai, ya tracking number me galti ho sakti hai.`,
+    sourceNotice: 'Official Ekart Logistics Public Registry'
   };
 }

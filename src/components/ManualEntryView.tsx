@@ -38,18 +38,6 @@ export const ManualEntryView: React.FC<ManualEntryViewProps> = ({ onTrack }) => 
     }
   };
 
-  const handleExampleSelect = (sampleId: string) => {
-    setInputValue(sampleId);
-    setTouched(true);
-  };
-
-  const sampleFormats = [
-    { label: 'Ekart Standard AWB', id: 'FMPC1234567890', desc: 'Standard Flipkart shipment code' },
-    { label: 'Ekart Prepaid Express', id: 'FMPP9876543210', desc: 'Prepaid express parcel ID' },
-    { label: 'Flipkart Order ID', id: 'OD123456789012345000', desc: 'Direct Flipkart order reference' },
-    { label: 'Ekart Logistics AWB', id: 'MPLK8765432109', desc: 'National logistics waybill' }
-  ];
-
   return (
     <div className="w-full max-w-2xl mx-auto space-y-6 min-w-0">
       <div className="p-4 sm:p-8 rounded-3xl bg-[#111827] border border-slate-800 shadow-xl space-y-6 min-w-0">
@@ -82,7 +70,7 @@ export const ManualEntryView: React.FC<ManualEntryViewProps> = ({ onTrack }) => 
                     setInputValue(e.target.value.toUpperCase());
                     setTouched(true);
                   }}
-                  placeholder="e.g. FMPC1234567890 or OD1234567890..."
+                  placeholder="Enter Tracking ID (e.g. FMPC... or OD...)"
                   className="w-full px-4 py-3 rounded-2xl bg-[#090D14] border border-slate-700/80 text-white font-mono font-semibold text-sm sm:text-base focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all placeholder:text-slate-600 min-h-[48px]"
                 />
               </div>
@@ -129,37 +117,36 @@ export const ManualEntryView: React.FC<ManualEntryViewProps> = ({ onTrack }) => 
           </button>
         </form>
 
-        {/* Format Hints / Quick Example Chips */}
+        {/* Format Hints - Explanatory Only (No fake demo barcodes) */}
         <div className="pt-4 border-t border-slate-800 space-y-3">
           <div className="flex items-center gap-1.5 text-xs text-slate-400">
             <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             <span className="font-semibold uppercase tracking-wider text-[11px]">
-              Common Logistics Identifier Formats:
+              Supported Parcel Identifier Formats:
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {sampleFormats.map((fmt) => (
-              <button
-                key={fmt.id}
-                type="button"
-                onClick={() => handleExampleSelect(fmt.id)}
-                className="p-3 rounded-xl bg-slate-900/60 hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 text-left transition-colors group min-w-0"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-200 group-hover:text-blue-400 transition-colors truncate">
-                    {fmt.label}
-                  </span>
-                  <span className="text-[10px] text-slate-500 font-mono shrink-0 ml-1">Select</span>
-                </div>
-                <div className="text-[11px] font-mono text-cyan-400/90 font-medium break-all">
-                  {fmt.id}
-                </div>
-                <div className="text-[10px] text-slate-400 truncate">
-                  {fmt.desc}
-                </div>
-              </button>
-            ))}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1">
+              <span className="font-bold text-slate-200 block">Ekart Standard AWB</span>
+              <span className="font-mono text-[11px] text-cyan-400 block">FMPC + 10 digits</span>
+              <span className="text-[10px] text-slate-400 block">Standard Flipkart courier tracking code</span>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1">
+              <span className="font-bold text-slate-200 block">Ekart Prepaid Express</span>
+              <span className="font-mono text-[11px] text-cyan-400 block">FMPP + 10 digits</span>
+              <span className="text-[10px] text-slate-400 block">Prepaid priority shipment number</span>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1">
+              <span className="font-bold text-slate-200 block">Flipkart Order ID</span>
+              <span className="font-mono text-[11px] text-cyan-400 block">OD + 18 digits</span>
+              <span className="text-[10px] text-slate-400 block">Direct customer Flipkart order reference</span>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1">
+              <span className="font-bold text-slate-200 block">Express / Logistics AWB</span>
+              <span className="font-mono text-[11px] text-cyan-400 block">FM... / NAHC... / MPLK...</span>
+              <span className="text-[10px] text-slate-400 block">National logistics consignment number</span>
+            </div>
           </div>
         </div>
       </div>

@@ -23,7 +23,7 @@ interface BarcodeViewProps {
 }
 
 export const BarcodeView: React.FC<BarcodeViewProps> = ({ initialId = '', onTrackId }) => {
-  const [barcodeValue, setBarcodeValue] = useState(initialId || 'FMPC1234567890');
+  const [barcodeValue, setBarcodeValue] = useState(initialId || '');
   const [barcodeHeight, setBarcodeHeight] = useState(80);
   const [barWidth, setBarWidth] = useState(2);
   const [showText, setShowText] = useState(true);
@@ -45,7 +45,7 @@ export const BarcodeView: React.FC<BarcodeViewProps> = ({ initialId = '', onTrac
     if (!barcodeValue.trim()) return;
 
     if (canvasRef.current) {
-      renderBarcodeToCanvas(canvasRef.current, barcodeValue, {
+      renderBarcodeToCanvas(canvasRef.current, barcodeValue.trim(), {
         format: 'CODE128',
         width: barWidth,
         height: barcodeHeight,
@@ -58,7 +58,7 @@ export const BarcodeView: React.FC<BarcodeViewProps> = ({ initialId = '', onTrac
     }
 
     if (svgRef.current) {
-      renderBarcodeToSvg(svgRef.current, barcodeValue, {
+      renderBarcodeToSvg(svgRef.current, barcodeValue.trim(), {
         format: 'CODE128',
         width: barWidth,
         height: barcodeHeight,
@@ -72,28 +72,29 @@ export const BarcodeView: React.FC<BarcodeViewProps> = ({ initialId = '', onTrac
   }, [barcodeValue, barcodeHeight, barWidth, showText]);
 
   const handleCopy = async () => {
+    if (!barcodeValue.trim()) return;
     try {
-      await navigator.clipboard.writeText(barcodeValue);
+      await navigator.clipboard.writeText(barcodeValue.trim());
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch (_) {}
   };
 
   const handleDownloadPng = () => {
-    if (canvasRef.current && barcodeValue) {
-      downloadBarcodePng(canvasRef.current, `barcode-${barcodeValue}`);
+    if (canvasRef.current && barcodeValue.trim()) {
+      downloadBarcodePng(canvasRef.current, `barcode-${barcodeValue.trim()}`);
     }
   };
 
   const handleDownloadSvg = () => {
-    if (svgRef.current && barcodeValue) {
-      downloadBarcodeSvg(svgRef.current, `barcode-${barcodeValue}`);
+    if (svgRef.current && barcodeValue.trim()) {
+      downloadBarcodeSvg(svgRef.current, `barcode-${barcodeValue.trim()}`);
     }
   };
 
   const handleShare = async () => {
-    if (canvasRef.current && barcodeValue) {
-      const res = await shareBarcode(canvasRef.current, barcodeValue);
+    if (canvasRef.current && barcodeValue.trim()) {
+      const res = await shareBarcode(canvasRef.current, barcodeValue.trim());
       if (res.shared) {
         setShareToast(res.method === 'web-share' ? 'Shared successfully!' : 'ID copied to clipboard!');
         setTimeout(() => setShareToast(null), 2500);
@@ -102,8 +103,12 @@ export const BarcodeView: React.FC<BarcodeViewProps> = ({ initialId = '', onTrac
   };
 
   const handlePrint = () => {
-    window.print();
+    if (barcodeValue.trim()) {
+      window.print();
+    }
   };
+
+  const hasValue = Boolean(barcodeValue.trim());
 
   return (
     <div className="w-full max-w-3xl mx-auto space-y-6 min-w-0">
@@ -124,8 +129,9 @@ export const BarcodeView: React.FC<BarcodeViewProps> = ({ initialId = '', onTrac
           </div>
 
           <button
-            onClick={() => onTrackId(barcodeValue)}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors shadow-md shadow-blue-500/20 min-h-[44px]"
+            onClick={() => onTrackId(barcodeValue.trim())}
+            disabled={!hasValue}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:hover:bg-blue-600 text-white text-xs font-bold transition-colors shadow-md shadow-blue-500/20 min-h-[44px]"
           >
             <span>Track This ID</span>
             <ArrowRight className="w-4 h-4" />
@@ -142,12 +148,13 @@ export const BarcodeView: React.FC<BarcodeViewProps> = ({ initialId = '', onTrac
               type="text"
               value={barcodeValue}
               onChange={(e) => setBarcodeValue(e.target.value.toUpperCase())}
-              placeholder="Enter alphanumeric code..."
+              placeholder="Scan or enter parcel tracking ID..."
               className="flex-1 px-4 py-3 rounded-xl bg-[#090D14] border border-slate-700 text-white font-mono font-bold text-sm sm:text-base focus:outline-none focus:border-blue-500 min-h-[48px]"
             />
             <button
               onClick={handleCopy}
-              className="p-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors shrink-0 min-h-[48px] min-w-[48px] flex items-center justify-center"
+              disabled={!hasValue}
+              className="p-3 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-300 transition-colors shrink-0 min-h-[48px] min-w-[48px] flex items-center justify-center"
               title="Copy ID"
               aria-label="Copy ID"
             >
@@ -158,15 +165,25 @@ export const BarcodeView: React.FC<BarcodeViewProps> = ({ initialId = '', onTrac
 
         {/* Display Barcode Stage */}
         <div className="p-4 sm:p-6 rounded-2xl bg-[#090D14] border border-slate-800 flex flex-col items-center justify-center space-y-4 min-w-0">
-          <div className="p-3 sm:p-4 rounded-xl bg-white shadow-xl max-w-full overflow-x-auto flex items-center justify-center w-full">
-            <canvas ref={canvasRef} className="max-w-full h-auto object-contain block mx-auto" />
-            {/* Hidden SVG element for vector export */}
-            <svg ref={svgRef} className="hidden" />
-          </div>
-
-          <p className="text-[11px] text-slate-400 text-center leading-relaxed">
-            High-contrast Code 128 format ready for laser and optical barcode scanners
-          </p>
+          {hasValue ? (
+            <>
+              <div className="p-3 sm:p-4 rounded-xl bg-white shadow-xl max-w-full overflow-x-auto flex items-center justify-center w-full">
+                <canvas ref={canvasRef} className="max-w-full h-auto object-contain block mx-auto" />
+                {/* Hidden SVG element for vector export */}
+                <svg ref={svgRef} className="hidden" />
+              </div>
+              <p className="text-[11px] text-slate-400 text-center leading-relaxed">
+                High-contrast Code 128 format ready for laser and optical barcode scanners
+              </p>
+            </>
+          ) : (
+            <div className="py-8 text-center space-y-2">
+              <p className="text-sm font-semibold text-slate-300">No Barcode Loaded</p>
+              <p className="text-xs text-slate-500 max-w-sm">
+                Scan a parcel with the camera scanner or enter an Ekart / Flipkart ID above to preview and export as Code 128 barcode.
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Toast Feedback */}
@@ -181,7 +198,8 @@ export const BarcodeView: React.FC<BarcodeViewProps> = ({ initialId = '', onTrac
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <button
             onClick={handleDownloadPng}
-            className="flex items-center justify-center gap-1.5 py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white transition-colors border border-slate-700 min-h-[44px]"
+            disabled={!hasValue}
+            className="flex items-center justify-center gap-1.5 py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white transition-colors border border-slate-700 min-h-[44px]"
           >
             <Download className="w-3.5 h-3.5 text-blue-400 shrink-0" />
             <span className="truncate">PNG File</span>
@@ -189,7 +207,8 @@ export const BarcodeView: React.FC<BarcodeViewProps> = ({ initialId = '', onTrac
 
           <button
             onClick={handleDownloadSvg}
-            className="flex items-center justify-center gap-1.5 py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white transition-colors border border-slate-700 min-h-[44px]"
+            disabled={!hasValue}
+            className="flex items-center justify-center gap-1.5 py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white transition-colors border border-slate-700 min-h-[44px]"
           >
             <Download className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             <span className="truncate">SVG Vector</span>
@@ -197,7 +216,8 @@ export const BarcodeView: React.FC<BarcodeViewProps> = ({ initialId = '', onTrac
 
           <button
             onClick={handleShare}
-            className="flex items-center justify-center gap-1.5 py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white transition-colors border border-slate-700 min-h-[44px]"
+            disabled={!hasValue}
+            className="flex items-center justify-center gap-1.5 py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white transition-colors border border-slate-700 min-h-[44px]"
           >
             <Share2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             <span className="truncate">Share</span>
@@ -205,7 +225,8 @@ export const BarcodeView: React.FC<BarcodeViewProps> = ({ initialId = '', onTrac
 
           <button
             onClick={handlePrint}
-            className="flex items-center justify-center gap-1.5 py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white transition-colors border border-slate-700 min-h-[44px]"
+            disabled={!hasValue}
+            className="flex items-center justify-center gap-1.5 py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white transition-colors border border-slate-700 min-h-[44px]"
           >
             <Printer className="w-3.5 h-3.5 text-slate-300 shrink-0" />
             <span className="truncate">Print</span>

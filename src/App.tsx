@@ -33,7 +33,7 @@ export default function App() {
   // Active tracking state
   const [activeTrackingResult, setActiveTrackingResult] = useState<TrackingResult | null>(null);
   const [isTrackingLoading, setIsTrackingLoading] = useState(false);
-  const [selectedBarcodeId, setSelectedBarcodeId] = useState<string>('FMPC1234567890');
+  const [selectedBarcodeId, setSelectedBarcodeId] = useState<string>('');
 
   // PWA Install prompt state
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
@@ -86,6 +86,10 @@ export default function App() {
       try {
         const result = await fetchTrackingInfo(id);
         setActiveTrackingResult(result);
+
+        if (!result.success || result.status === 'NOT FOUND' || result.status === 'UNKNOWN') {
+          playErrorSound(settings.soundEnabled);
+        }
 
         // Refresh local history list to reflect latest status
         setHistory(loadHistory());
@@ -224,6 +228,8 @@ export default function App() {
             }}
             preferredCamera={settings.preferredCamera}
             autoTrackOnScan={settings.autoTrackOnScan}
+            soundEnabled={settings.soundEnabled}
+            onToggleSound={handleToggleSound}
           />
         ) : null}
 

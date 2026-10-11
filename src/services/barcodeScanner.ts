@@ -349,12 +349,68 @@ export class LiveCameraController {
     }
   }
 
+  private currentZoom = 1.0;
+
+  getZoomCapabilities(): { min: number; max: number; step: number } | null {
+    if (!this.mediaStream) return null;
+    const track = this.mediaStream.getVideoTracks()[0];
+    if (!track || !track.getCapabilities) return null;
+    const caps = track.getCapabilities() as any;
+    if (caps.zoom) {
+      return {
+        min: caps.zoom.min || 1,
+        max: caps.zoom.max || 3,
+        step: caps.zoom.step || 0.1
+      };
+    }
+    return null;
+  }
+
+  getCurrentZoom(): number {
+    return this.currentZoom;
+  }
+
+  async setZoom(level: number): Promise<boolean> {
+    this.currentZoom = level;
+    if (!this.mediaStream) return false;
+    const track = this.mediaStream.getVideoTracks()[0];
+    if (!track) return false;
+    try {
+      const caps = (track.getCapabilities ? track.getCapabilities() : {}) as any;
+      if (caps.zoom) {
+        const clamped = Math.max(caps.zoom.min || 1, Math.min(caps.zoom.max || 3, level));
+        await (track as any).applyConstraints({
+          advanced: [{ zoom: clamped }]
+        });
+        return true;
+      }
+    } catch (err) {
+      console.debug('Hardware zoom constraint not applicable:', err);
+    }
+    return false;
+  }
+
+  async triggerFocus(): Promise<boolean> {
+    if (!this.mediaStream) return false;
+    const track = this.mediaStream.getVideoTracks()[0];
+    if (!track) return false;
+    try {
+      await (track as any).applyConstraints({
+        advanced: [{ focusMode: 'continuous' }]
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   private startDecodingLoop(
     onScan: (result: ScanResult) => void,
     _onError?: (error: Error) => void
   ) {
     let lastScanTime = 0;
-    const scanInterval = 120; // 120ms interval for snappy QR & barcode detection
+    const scanInterval = 85; // 85ms interval for ultra-fast, snappy QR & barcode detection
+    let tickCount = 0;
 
     if (!this.offscreenCanvas) {
       this.offscreenCanvas = document.createElement('canvas');
@@ -372,8 +428,9 @@ export class LiveCameraController {
 
       if (now - lastScanTime > scanInterval && hasValidDimensions && isReady) {
         lastScanTime = now;
+        tickCount++;
 
-        // 1. Try native BarcodeDetector first (extremely fast on Android Chrome for QR & 1D)
+        // 1. Try native BarcodeDetector first on full video (hardware accelerated, ultra-fast)
         if (this.nativeDetector) {
           try {
             const barcodes = await this.nativeDetector.detect(this.videoElement);
@@ -390,23 +447,48 @@ export class LiveCameraController {
                 return;
               }
             }
-          } catch (_) {
-            // Fallback to ZXing
-          }
+          } catch (_) {}
         }
 
-        // 2. ZXing fallback (universal support across iOS Safari & Android browsers)
+        // 2. High-Precision ZXing Multi-Format Engine
         try {
           if (this.reader && this.videoElement && ctx) {
             const vw = this.videoElement.videoWidth;
             const vh = this.videoElement.videoHeight;
-            // Sensible scaling for mobile CPU performance
-            const targetWidth = Math.min(vw, 800);
-            const targetHeight = Math.round((vh / vw) * targetWidth);
 
-            canvas.width = targetWidth;
-            canvas.height = targetHeight;
-            ctx.drawImage(this.videoElement, 0, 0, targetWidth, targetHeight);
+            // Dual-Pass Strategy:
+            // Alternate between:
+            // (a) High-Resolution Center Crop (Target Box ROI) for small/dense barcodes & QR codes
+            // (b) Full-Frame View for wide angle scanning
+            const isCenterCropPass = tickCount % 2 === 0;
+
+            if (isCenterCropPass) {
+              // Center Region of Interest (70% width, 65% height)
+              const cropW = Math.round(vw * 0.70);
+              const cropH = Math.round(vh * 0.65);
+              const cropX = Math.round((vw - cropW) / 2);
+              const cropY = Math.round((vh - cropH) / 2);
+
+              canvas.width = cropW;
+              canvas.height = cropH;
+
+              // Apply contrast boost for plastic flyer reflections on every 4th cycle
+              if (tickCount % 4 === 0) {
+                ctx.filter = 'contrast(1.3) brightness(1.05)';
+              } else {
+                ctx.filter = 'none';
+              }
+
+              ctx.drawImage(this.videoElement, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+            } else {
+              // Full frame scaled
+              const targetWidth = Math.min(vw, 840);
+              const targetHeight = Math.round((vh / vw) * targetWidth);
+              canvas.width = targetWidth;
+              canvas.height = targetHeight;
+              ctx.filter = 'none';
+              ctx.drawImage(this.videoElement, 0, 0, targetWidth, targetHeight);
+            }
 
             const result = await this.reader.decodeFromCanvas(canvas);
             if (result && result.getText()) {
