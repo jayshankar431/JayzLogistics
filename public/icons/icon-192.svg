@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <rect width="192" height="192" rx="40" fill="#090D14"/>
+  <rect x="12" y="12" width="168" height="168" rx="32" fill="#111827" stroke="#1E293B" stroke-width="2"/>
+  <defs>
+    <linearGradient id="blueG" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+  </defs>
+  <!-- Barcode lines -->
+  <rect x="36" y="52" width="8" height="60" rx="3" fill="url(#blueG)"/>
+  <rect x="50" y="52" width="4" height="60" rx="2" fill="#F3F4F6"/>
+  <rect x="60" y="52" width="12" height="60" rx="4" fill="url(#blueG)"/>
+  <rect x="78" y="52" width="4" height="60" rx="2" fill="#F3F4F6"/>
+  <rect x="88" y="52" width="10" height="60" rx="3" fill="url(#blueG)"/>
+  <rect x="104" y="52" width="6" height="60" rx="2" fill="#F3F4F6"/>
+  <rect x="116" y="52" width="14" height="60" rx="4" fill="url(#blueG)"/>
+  <rect x="136" y="52" width="6" height="60" rx="2" fill="#F3F4F6"/>
+  <rect x="148" y="52" width="8" height="60" rx="3" fill="url(#blueG)"/>
+  <!-- Scanner beam -->
+  <line x1="30" y1="82" x2="162" y2="82" stroke="#06B6D4" stroke-width="3" stroke-linecap="round"/>
+  <!-- Tracking text badge -->
+  <rect x="36" y="124" width="120" height="24" rx="6" fill="#1E293B"/>
+  <text x="96" y="140" fill="#3B82F6" font-family="monospace" font-size="12" font-weight="bold" text-anchor="middle">LOGISTICS TRACK</text>
+</svg>

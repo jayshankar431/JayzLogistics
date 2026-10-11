@@ -1,0 +1,6 @@
+{
+  "name": "Flipkart Order Tracking & Barcode Scanner",
+  "description": "Professional barcode scanner, OCR parcel label reader, Code 128 generator, and Flipkart order tracking dashboard.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
