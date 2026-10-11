@@ -5,12 +5,22 @@ export async function fetchTrackingInfo(trackingId: string): Promise<TrackingRes
   const cleanId = encodeURIComponent(trackingId.trim().toUpperCase());
 
   try {
-    const response = await fetch(`/api/track/${cleanId}`, {
+    // Try path parameter first, then query parameter if 404 (for maximum host compatibility)
+    let response = await fetch(`/api/track/${cleanId}`, {
       method: 'GET',
       headers: {
         'Accept': 'application/json'
       }
     });
+
+    if (response.status === 404) {
+      response = await fetch(`/api/track?id=${cleanId}`, {
+        method: 'GET',
+        headers: {
+          'Accept': 'application/json'
+        }
+      });
+    }
 
     if (!response.ok) {
       const errorJson = await response.json().catch(() => ({}));

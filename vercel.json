@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "rewrites": [
+    {
+      "source": "/api/track/:id",
+      "destination": "/api/track?id=:id"
+    },
+    {
+      "source": "/api/validate/:id",
+      "destination": "/api/validate?id=:id"
+    },
+    {
+      "source": "/((?!api/.*).*)",
+      "destination": "/index.html"
+    }
+  ]
+}
