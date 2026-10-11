@@ -1,4 +1,5 @@
 import { BrowserMultiFormatReader } from '@zxing/browser';
+import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 
 export interface ScanResult {
   text: string;
@@ -7,23 +8,45 @@ export interface ScanResult {
 }
 
 /**
- * Decode a barcode from an Image element or Canvas
+ * Creates ZXing decoder hints explicitly configured with QR code & 1D barcode formats.
+ */
+function createZXingHints(): Map<DecodeHintType, any> {
+  const hints = new Map<DecodeHintType, any>();
+  hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+    BarcodeFormat.QR_CODE,
+    BarcodeFormat.CODE_128,
+    BarcodeFormat.CODE_39,
+    BarcodeFormat.EAN_13,
+    BarcodeFormat.EAN_8,
+    BarcodeFormat.ITF,
+    BarcodeFormat.DATA_MATRIX,
+    BarcodeFormat.UPC_A,
+    BarcodeFormat.UPC_E,
+    BarcodeFormat.CODABAR
+  ]);
+  hints.set(DecodeHintType.TRY_HARDER, true);
+  return hints;
+}
+
+/**
+ * Decode a barcode or QR code from an Image element or Canvas
  */
 export async function decodeBarcodeFromImage(
   imageSource: HTMLImageElement | HTMLCanvasElement
 ): Promise<ScanResult | null> {
-  // 1. Try Native BarcodeDetector if available
+  // 1. Try Native BarcodeDetector if available (hardware accelerated)
   if (typeof window !== 'undefined' && 'BarcodeDetector' in window) {
     try {
       const detector = new (window as any).BarcodeDetector({
-        formats: ['code_128', 'code_39', 'ean_13', 'ean_8', 'itf', 'qr_code', 'data_matrix']
+        formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'itf', 'data_matrix', 'upc_a', 'upc_e']
       });
       const barcodes = await detector.detect(imageSource);
       if (barcodes && barcodes.length > 0) {
         const primary = barcodes[0];
+        const isQr = primary.format === 'qr_code' || primary.format === 'QR_CODE';
         return {
           text: primary.rawValue.trim().toUpperCase(),
-          format: primary.format || 'code_128',
+          format: isQr ? 'QR_CODE' : (primary.format || 'code_128'),
           source: 'barcode'
         };
       }
@@ -32,9 +55,10 @@ export async function decodeBarcodeFromImage(
     }
   }
 
-  // 2. ZXing BrowserMultiFormatReader
+  // 2. ZXing BrowserMultiFormatReader with explicit QR & Barcode hints
   try {
-    const reader = new BrowserMultiFormatReader();
+    const hints = createZXingHints();
+    const reader = new BrowserMultiFormatReader(hints);
     let result: any = null;
     if (imageSource instanceof HTMLImageElement) {
       result = await reader.decodeFromImageElement(imageSource);
@@ -42,9 +66,11 @@ export async function decodeBarcodeFromImage(
       result = await reader.decodeFromCanvas(imageSource);
     }
     if (result && result.getText()) {
+      const formatStr = result.getBarcodeFormat() ? String(result.getBarcodeFormat()) : 'CODE_128';
+      const isQr = formatStr.includes('QR') || formatStr === '11'; // BarcodeFormat.QR_CODE is enum index 11
       return {
         text: result.getText().trim().toUpperCase(),
-        format: result.getBarcodeFormat() ? String(result.getBarcodeFormat()) : 'CODE_128',
+        format: isQr ? 'QR_CODE' : formatStr,
         source: 'barcode'
       };
     }
@@ -57,7 +83,7 @@ export async function decodeBarcodeFromImage(
 
 /**
  * Mobile-Optimized Live Camera Controller
- * Supports multi-tier constraint fallbacks, mobile webview autoplay policies, and safe track lifecycle.
+ * Supports multi-tier constraint fallbacks, black-screen prevention, Android autoplay policies, and safe track lifecycle.
  */
 export class LiveCameraController {
   private videoElement: HTMLVideoElement | null = null;
@@ -69,13 +95,16 @@ export class LiveCameraController {
   private animationFrameId: number | null = null;
   private offscreenCanvas: HTMLCanvasElement | null = null;
   private nativeDetector: any = null;
+  private blackScreenTimer: any = null;
 
   constructor() {
-    this.reader = new BrowserMultiFormatReader();
+    const hints = createZXingHints();
+    this.reader = new BrowserMultiFormatReader(hints);
+
     if (typeof window !== 'undefined' && 'BarcodeDetector' in window) {
       try {
         this.nativeDetector = new (window as any).BarcodeDetector({
-          formats: ['code_128', 'code_39', 'ean_13', 'ean_8', 'itf', 'qr_code']
+          formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'itf', 'data_matrix', 'upc_a', 'upc_e']
         });
       } catch (_) {
         try {
@@ -87,14 +116,26 @@ export class LiveCameraController {
     }
   }
 
+  /**
+   * Checks whether the video element is actively rendering visible frames (not stuck on black screen)
+   */
+  isVideoRendering(): boolean {
+    if (!this.videoElement) return false;
+    return (
+      !this.videoElement.paused &&
+      this.videoElement.readyState >= 2 &&
+      this.videoElement.videoWidth > 0 &&
+      this.videoElement.videoHeight > 0
+    );
+  }
+
   async startCamera(
     videoElement: HTMLVideoElement,
     facingMode: 'environment' | 'user' = 'environment',
     onScan: (result: ScanResult) => void,
-    onError?: (error: Error) => void
+    onError?: (error: Error) => void,
+    onReadyToRender?: () => void
   ): Promise<boolean> {
-    // CRITICAL: Stop any existing streams BEFORE generating the new requestId,
-    // so this.stop() does not invalidate the new requestId.
     this.stop(false);
     const requestId = ++this.currentRequestId;
     this.videoElement = videoElement;
@@ -117,25 +158,16 @@ export class LiveCameraController {
     videoElement.playsInline = true;
     videoElement.autoplay = true;
     videoElement.muted = true;
+    videoElement.defaultMuted = true;
     videoElement.setAttribute('playsinline', 'true');
     videoElement.setAttribute('webkit-playsinline', 'true');
     videoElement.setAttribute('autoplay', 'true');
     videoElement.setAttribute('muted', 'true');
 
-    // Multi-tier constraint fallbacks for broad mobile hardware compatibility
+    // Multi-tier constraint fallbacks for broad mobile hardware compatibility.
+    // Avoid hardware-locking advanced properties that crash Camera2 HAL or cause blank sensor feeds.
     const constraintTiers: MediaStreamConstraints[] = [
-      // Tier 1: Ideal rear-camera with HD dimensions & continuous focus (Android Chrome)
-      {
-        video: {
-          facingMode: { ideal: facingMode },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          // @ts-ignore
-          advanced: [{ focusMode: 'continuous' }]
-        },
-        audio: false
-      },
-      // Tier 2: Rear camera with standard HD dimensions
+      // Tier 1: Ideal rear-camera with HD dimensions
       {
         video: {
           facingMode: { ideal: facingMode },
@@ -144,7 +176,16 @@ export class LiveCameraController {
         },
         audio: false
       },
-      // Tier 3: Ideal facingMode without strict resolution (best for iOS Safari / narrow aspect sensors)
+      // Tier 2: Rear camera with standard VGA dimensions (extremely reliable on low-end Android)
+      {
+        video: {
+          facingMode: { ideal: facingMode },
+          width: { ideal: 640 },
+          height: { ideal: 480 }
+        },
+        audio: false
+      },
+      // Tier 3: Ideal facingMode without strict resolution
       {
         video: {
           facingMode: { ideal: facingMode }
@@ -177,7 +218,6 @@ export class LiveCameraController {
         if (stream) break;
       } catch (err: any) {
         lastError = err;
-        // If user actively denied permissions, don't keep trying
         if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
           break;
         }
@@ -191,7 +231,6 @@ export class LiveCameraController {
       return false;
     }
 
-    // Discard stream if canceled while resolving
     if (this.currentRequestId !== requestId) {
       stream.getTracks().forEach((track) => {
         try {
@@ -202,55 +241,112 @@ export class LiveCameraController {
     }
 
     this.mediaStream = stream;
-    videoElement.srcObject = stream;
 
-    // Start playback immediately on mobile to comply with user activation policies
+    // Listen to video tracks for mute/unmute events (common reason for black screen on Android)
+    const videoTrack = stream.getVideoTracks()[0];
+    if (videoTrack) {
+      videoTrack.onunmute = () => {
+        if (this.currentRequestId === requestId && this.videoElement) {
+          this.videoElement.play().catch(() => {});
+        }
+      };
+    }
+
+    // Attach stream to video element
     try {
-      const playPromise = videoElement.play();
-      if (playPromise !== undefined) {
-        await playPromise;
-      }
-    } catch (playErr: any) {
-      if (this.currentRequestId !== requestId) {
-        return false;
-      }
-      if (playErr.name === 'AbortError' || playErr.message?.includes('interrupted')) {
-        return false;
-      }
-      console.warn('Video play() issue:', playErr);
-      if (onError) {
-        onError(playErr);
-      }
-      return false;
+      videoElement.srcObject = stream;
+    } catch (_) {
+      (videoElement as any).src = window.URL.createObjectURL(stream as any);
     }
 
-    // Wait for video dimensions to become non-zero (max 1000ms)
-    if (videoElement.videoWidth === 0 || videoElement.videoHeight === 0) {
-      await new Promise<void>((resolve) => {
-        let finished = false;
-        const done = () => {
-          if (!finished) {
-            finished = true;
-            videoElement.removeEventListener('loadeddata', done);
-            videoElement.removeEventListener('canplay', done);
-            videoElement.removeEventListener('timeupdate', done);
-            resolve();
-          }
-        };
-        videoElement.addEventListener('loadeddata', done, { once: true });
-        videoElement.addEventListener('canplay', done, { once: true });
-        videoElement.addEventListener('timeupdate', done, { once: true });
-        setTimeout(done, 1000);
-      });
-    }
+    // Force mobile video playback and resume
+    const forcePlayback = async () => {
+      try {
+        await videoElement.play();
+      } catch (err: any) {
+        if (err.name === 'AbortError' || err.message?.includes('interrupted')) {
+          setTimeout(() => {
+            if (this.currentRequestId === requestId && videoElement.srcObject) {
+              videoElement.play().catch(() => {});
+            }
+          }, 150);
+        } else {
+          console.warn('Camera play warning:', err);
+        }
+      }
+    };
+
+    await forcePlayback();
+
+    // Monitor for actual visible frame rendering (avoids premature black screen)
+    await new Promise<void>((resolve) => {
+      if (videoElement.readyState >= 2 && videoElement.videoWidth > 0) {
+        if (onReadyToRender) onReadyToRender();
+        return resolve();
+      }
+
+      let resolved = false;
+      const onReady = () => {
+        if (!resolved) {
+          resolved = true;
+          cleanup();
+          if (onReadyToRender) onReadyToRender();
+          resolve();
+        }
+      };
+
+      const cleanup = () => {
+        videoElement.removeEventListener('loadeddata', onReady);
+        videoElement.removeEventListener('canplay', onReady);
+        videoElement.removeEventListener('playing', onReady);
+        videoElement.removeEventListener('timeupdate', onReady);
+      };
+
+      videoElement.addEventListener('loadeddata', onReady, { once: true });
+      videoElement.addEventListener('canplay', onReady, { once: true });
+      videoElement.addEventListener('playing', onReady, { once: true });
+      videoElement.addEventListener('timeupdate', onReady, { once: true });
+
+      // Fallback timeout in case timeupdate event is slow on Android WebView
+      setTimeout(onReady, 800);
+    });
 
     if (this.currentRequestId !== requestId) {
       return false;
     }
 
+    // Start Black Screen Watchdog:
+    // If the video element remains with 0 dimensions or paused after 2 seconds, force-retry play()
+    this.blackScreenTimer = setTimeout(() => {
+      if (this.currentRequestId === requestId && this.videoElement) {
+        if (this.videoElement.videoWidth === 0 || this.videoElement.paused) {
+          console.warn('Black screen detected by watchdog, reviving camera feed...');
+          this.wakeOrRetryPlayback();
+        }
+      }
+    }, 2000);
+
     this.isScanning = true;
     this.startDecodingLoop(onScan, onError);
     return true;
+  }
+
+  /**
+   * Explicitly attempts to re-play and wake up a frozen or black video element
+   */
+  async wakeOrRetryPlayback(): Promise<boolean> {
+    if (!this.videoElement || !this.mediaStream) return false;
+    try {
+      this.videoElement.muted = true;
+      this.videoElement.playsInline = true;
+      if (this.videoElement.paused) {
+        await this.videoElement.play();
+      }
+      return this.isVideoRendering();
+    } catch (e) {
+      console.debug('Failed to wake camera playback:', e);
+      return false;
+    }
   }
 
   private startDecodingLoop(
@@ -258,7 +354,7 @@ export class LiveCameraController {
     _onError?: (error: Error) => void
   ) {
     let lastScanTime = 0;
-    const scanInterval = 150;
+    const scanInterval = 120; // 120ms interval for snappy QR & barcode detection
 
     if (!this.offscreenCanvas) {
       this.offscreenCanvas = document.createElement('canvas');
@@ -272,12 +368,12 @@ export class LiveCameraController {
       const now = performance.now();
       const hasValidDimensions =
         this.videoElement.videoWidth > 0 && this.videoElement.videoHeight > 0;
-      const isReady = this.videoElement.readyState >= 2;
+      const isReady = this.videoElement.readyState >= 2 && !this.videoElement.paused;
 
       if (now - lastScanTime > scanInterval && hasValidDimensions && isReady) {
         lastScanTime = now;
 
-        // 1. Try native BarcodeDetector first (extremely fast on Android Chrome)
+        // 1. Try native BarcodeDetector first (extremely fast on Android Chrome for QR & 1D)
         if (this.nativeDetector) {
           try {
             const barcodes = await this.nativeDetector.detect(this.videoElement);
@@ -285,9 +381,10 @@ export class LiveCameraController {
               const code = barcodes[0];
               const text = code.rawValue?.trim().toUpperCase();
               if (text && text.length >= 4) {
+                const isQr = code.format === 'qr_code' || code.format === 'QR_CODE';
                 onScan({
                   text,
-                  format: code.format || 'code_128',
+                  format: isQr ? 'QR_CODE' : (code.format || 'code_128'),
                   source: 'barcode'
                 });
                 return;
@@ -298,12 +395,12 @@ export class LiveCameraController {
           }
         }
 
-        // 2. ZXing fallback (universal support across iOS Safari & all browsers)
+        // 2. ZXing fallback (universal support across iOS Safari & Android browsers)
         try {
           if (this.reader && this.videoElement && ctx) {
             const vw = this.videoElement.videoWidth;
             const vh = this.videoElement.videoHeight;
-            // Scale to sensible scanning resolution for mobile performance
+            // Sensible scaling for mobile CPU performance
             const targetWidth = Math.min(vw, 800);
             const targetHeight = Math.round((vh / vw) * targetWidth);
 
@@ -315,11 +412,13 @@ export class LiveCameraController {
             if (result && result.getText()) {
               const text = result.getText().trim().toUpperCase();
               if (text && text.length >= 4) {
+                const formatStr = result.getBarcodeFormat()
+                  ? String(result.getBarcodeFormat())
+                  : 'CODE_128';
+                const isQr = formatStr.includes('QR') || formatStr === '11';
                 onScan({
                   text,
-                  format: result.getBarcodeFormat()
-                    ? String(result.getBarcodeFormat())
-                    : 'CODE_128',
+                  format: isQr ? 'QR_CODE' : formatStr,
                   source: 'barcode'
                 });
                 return;
@@ -327,7 +426,7 @@ export class LiveCameraController {
             }
           }
         } catch (_) {
-          // Expected on frames without a recognizable barcode
+          // Expected on frames without a recognizable code
         }
       }
 
@@ -370,6 +469,11 @@ export class LiveCameraController {
   stop(clearVideoRef = true): void {
     this.currentRequestId++;
     this.isScanning = false;
+
+    if (this.blackScreenTimer) {
+      clearTimeout(this.blackScreenTimer);
+      this.blackScreenTimer = null;
+    }
 
     if (this.animationFrameId !== null) {
       cancelAnimationFrame(this.animationFrameId);

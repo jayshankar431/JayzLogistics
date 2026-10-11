@@ -160,11 +160,15 @@ export default function App() {
     setSettings(loadSettings());
   };
 
-  // Reset to scanner view
+  // Reset to scanner view / go home
   const handleResetScanner = () => {
     setActiveTrackingResult(null);
     saveActiveSession(null);
     setActiveTab('scanner');
+  };
+
+  const handleGoHome = () => {
+    handleResetScanner();
   };
 
   return (
@@ -175,12 +179,16 @@ export default function App() {
         <div className="absolute top-1/3 -right-40 w-96 h-96 bg-cyan-500/5 rounded-full blur-3xl" />
       </div>
 
-      {/* Main Navigation Header */}
+      {/* Main Navigation Header - Header tap takes user back to Home screen */}
       <Navbar
         activeTab={activeTab}
         onTabChange={(tab) => {
+          if (tab === 'scanner' && (activeTrackingResult || isTrackingLoading)) {
+            handleResetScanner();
+          }
           setActiveTab(tab);
         }}
+        onGoHome={handleGoHome}
         soundEnabled={settings.soundEnabled}
         onToggleSound={handleToggleSound}
         deferredInstallPrompt={deferredInstallPrompt}

@@ -235,7 +235,7 @@ export const TrackingResultsView: React.FC<TrackingResultsViewProps> = ({
       {/* SECTION 10: 1. PROMINENT LARGE SHIPMENT STATUS */}
       <div className={`p-4 sm:p-8 rounded-2xl sm:rounded-3xl border backdrop-blur-xl transition-all duration-300 ${statusConfig.bg}`}>
         <div className="flex flex-col items-center text-center space-y-2.5 sm:space-y-3">
-          {/* 1. PROMINENT SHIPMENT STATUS WITH NATURAL CITY LOCATION (e.g. Shipped to Ludhiana) */}
+          {/* 1. PROMINENT SHIPMENT STATUS WITH NATURAL CITY LOCATION (e.g. Received at Chamba Hub) */}
           <h2 className={`text-xl sm:text-2xl md:text-4xl lg:text-5xl font-extrabold tracking-tight break-words max-w-full leading-tight ${statusConfig.color}`}>
             {formatStatusWithLocation(
               result.status,
@@ -245,8 +245,86 @@ export const TrackingResultsView: React.FC<TrackingResultsViewProps> = ({
               result.rawStatus
             )}
           </h2>
+
+          {/* Current transit status description / checkpoint info */}
+          <p className="text-xs sm:text-sm text-slate-300 max-w-md mx-auto leading-relaxed">
+            {result.rawStatus || statusConfig.description}
+          </p>
+
+          {result.expectedDeliveryDate && (
+            <div className="pt-1">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-slate-900/80 border border-slate-700/80 text-slate-200">
+                <Clock className="w-3.5 h-3.5 text-blue-400" />
+                <span>Expected Delivery: <strong>{result.expectedDeliveryDate}</strong></span>
+              </span>
+            </div>
+          )}
         </div>
       </div>
+
+      {/* TRANSIT DETAILS & CHECKPOINTS TIMELINE */}
+      {result.timeline && result.timeline.length > 0 && (
+        <div className="p-4 sm:p-6 rounded-2xl sm:rounded-3xl bg-[#111827] border border-slate-800 shadow-xl space-y-4 min-w-0">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <span className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+              <Truck className="w-4 h-4 text-cyan-400" />
+              <span>Transit Details & Checkpoints</span>
+            </span>
+            <span className="text-[11px] text-cyan-400 font-medium">
+              {result.timeline.length} Scans Recorded
+            </span>
+          </div>
+
+          <div className="relative pl-6 space-y-6 before:absolute before:left-2.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-slate-800">
+            {result.timeline.map((event, index) => {
+              const isFirst = index === 0;
+              return (
+                <div key={event.id || index} className="relative group min-w-0">
+                  {/* Dot */}
+                  <div
+                    className={`absolute -left-6 top-1 w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all ${
+                      isFirst
+                        ? 'bg-cyan-500 border-cyan-300 shadow-[0_0_10px_#06b6d4]'
+                        : 'bg-slate-900 border-slate-700 group-hover:border-slate-500'
+                    }`}
+                  >
+                    <div className={`w-1.5 h-1.5 rounded-full ${isFirst ? 'bg-white' : 'bg-slate-500'}`} />
+                  </div>
+
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                      <span className={`text-xs sm:text-sm font-bold truncate ${isFirst ? 'text-white' : 'text-slate-300'}`}>
+                        {event.activity}
+                      </span>
+                      <span className="text-[10px] sm:text-xs text-slate-500 font-mono shrink-0">
+                        {event.timestamp}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 text-xs text-slate-400">
+                      <span className="inline-block w-1.5 h-1.5 rounded-full bg-slate-600" />
+                      <span className="font-medium truncate text-cyan-300/90">{event.location}</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Transit status notice if no external timeline events were found */}
+      {(!result.timeline || result.timeline.length === 0) && (
+        <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 text-xs text-slate-400 space-y-2">
+          <div className="flex items-center gap-2 text-cyan-400 font-semibold">
+            <Info className="w-4 h-4 shrink-0" />
+            <span>Transit & Carrier Status Details</span>
+          </div>
+          <p className="text-[11px] text-slate-300 leading-relaxed">
+            {result.message || 'Logistics tracking record is initialized for this shipment. Real-time checkpoints appear here as parcel packages are scanned at origin and transit hubs.'}
+          </p>
+        </div>
+      )}
 
       {/* SECTION 10: 3 & 4. TRACKING ID & GENERATED BARCODE */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

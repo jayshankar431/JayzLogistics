@@ -15,6 +15,7 @@ import {
 interface NavbarProps {
   activeTab: AppTab;
   onTabChange: (tab: AppTab) => void;
+  onGoHome: () => void;
   soundEnabled: boolean;
   onToggleSound: () => void;
   deferredInstallPrompt: any;
@@ -25,6 +26,7 @@ interface NavbarProps {
 export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
   onTabChange,
+  onGoHome,
   soundEnabled,
   onToggleSound,
   deferredInstallPrompt,
@@ -51,14 +53,23 @@ export const Navbar: React.FC<NavbarProps> = ({
       <header className="sticky top-0 z-40 w-full border-b border-slate-800/80 bg-[#090D14]/95 backdrop-blur-xl pt-[env(safe-area-inset-top)]">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-14 sm:h-16 gap-2 min-w-0">
-            {/* Brand Heading - Responsive & shrink-safe - Clickable to return home */}
+            {/* Brand Heading - Responsive & shrink-safe - Tap anywhere on header brand to go to home screen */}
             <div 
-              onClick={() => onTabChange('scanner')}
-              className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 cursor-pointer group select-none"
+              onClick={onGoHome}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onGoHome();
+                }
+              }}
+              title="Home screen par jaayein / Go to Home"
+              className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 cursor-pointer group select-none active:opacity-80 transition-opacity"
             >
-              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-blue-600 to-cyan-500 p-0.5 shadow-md shadow-blue-500/20 flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-blue-600 to-cyan-500 p-0.5 shadow-md shadow-blue-500/20 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
                 <div className="w-full h-full bg-[#111827] rounded-[10px] flex items-center justify-center">
-                  <Package className="w-4 h-4 sm:w-5 sm:h-5 text-blue-400" />
+                  <Package className="w-4 h-4 sm:w-5 sm:h-5 text-blue-400 group-hover:text-cyan-300 transition-colors" />
                 </div>
               </div>
               <div className="min-w-0 flex-1">

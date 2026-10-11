@@ -15,7 +15,8 @@ import {
   ArrowRight,
   Pause,
   Play,
-  Image as ImageIcon
+  Image as ImageIcon,
+  QrCode
 } from 'lucide-react';
 
 interface ScannerViewProps {
@@ -38,6 +39,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const [scanMode, setScanMode] = useState<ScanMode>('camera-barcode');
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>(preferredCamera);
   const [cameraActive, setCameraActive] = useState(false);
+  const [isVideoRendering, setIsVideoRendering] = useState(false);
+  const [blackScreenWarning, setBlackScreenWarning] = useState(false);
   const [isInitializing, setIsInitializing] = useState(false);
   const [cameraError, setCameraError] = useState<{ type: string; message: string; instruction: string } | null>(null);
   const [torchOn, setTorchOn] = useState(false);
@@ -152,6 +155,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     setCameraError(null);
     setDetectedCandidate(null);
     setIsInitializing(true);
+    setIsVideoRendering(false);
+    setBlackScreenWarning(false);
 
     try {
       const success = await cameraControllerRef.current.startCamera(
@@ -168,6 +173,13 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           }
           setCameraError(mapCameraError(err));
           setCameraActive(false);
+          setIsVideoRendering(false);
+        },
+        () => {
+          if (isMountedRef.current) {
+            setIsVideoRendering(true);
+            setBlackScreenWarning(false);
+          }
         }
       );
 
@@ -175,8 +187,26 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         if (success) {
           setCameraActive(true);
           setTorchAvailable(cameraControllerRef.current.isTorchAvailable());
+          // Watchdog timer: if video element is still not rendering frames after 2.5s, trigger warning and attempt wake
+          setTimeout(() => {
+            if (isMountedRef.current && cameraControllerRef.current) {
+              if (!cameraControllerRef.current.isVideoRendering()) {
+                setBlackScreenWarning(true);
+                cameraControllerRef.current.wakeOrRetryPlayback().then((rendered) => {
+                  if (rendered && isMountedRef.current) {
+                    setIsVideoRendering(true);
+                    setBlackScreenWarning(false);
+                  }
+                });
+              } else {
+                setIsVideoRendering(true);
+                setBlackScreenWarning(false);
+              }
+            }
+          }, 2500);
         } else {
           setCameraActive(false);
+          setIsVideoRendering(false);
         }
       }
     } finally {
@@ -190,9 +220,30 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const stopCamera = useCallback(() => {
     cameraControllerRef.current?.stop();
     setCameraActive(false);
+    setIsVideoRendering(false);
+    setBlackScreenWarning(false);
     setTorchOn(false);
     setIsInitializing(false);
   }, []);
+
+  // Wakes up stalled video stream or restarts camera cleanly to fix black screen
+  const handleRestartOrWakeCamera = useCallback(async () => {
+    setBlackScreenWarning(false);
+    if (cameraControllerRef.current) {
+      const woken = await cameraControllerRef.current.wakeOrRetryPlayback();
+      if (woken) {
+        setIsVideoRendering(true);
+        return;
+      }
+    }
+    // Perform clean cycle restart
+    stopCamera();
+    setTimeout(() => {
+      if (isMountedRef.current) {
+        startCamera();
+      }
+    }, 150);
+  }, [startCamera, stopCamera]);
 
   // Check for camera permission or support and start if possible
   useEffect(() => {
@@ -347,9 +398,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20 font-bold'
               : 'text-slate-400 hover:text-slate-200'
           }`}
+          title="Scan QR Code or Barcode with camera"
         >
-          <Scan className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-          <span className="truncate">Barcode</span>
+          <QrCode className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-cyan-300" />
+          <span className="truncate">QR / Barcode</span>
         </button>
 
         <button
@@ -383,13 +435,60 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           {/* Video Stream Element */}
           <video
             ref={videoRef}
-            className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
-              cameraActive ? 'opacity-100' : 'opacity-0'
+            className={`absolute inset-0 w-full h-full object-cover z-0 transition-opacity duration-300 ${
+              cameraActive && isVideoRendering ? 'opacity-100' : 'opacity-0'
             }`}
             autoPlay
             playsInline
             muted
+            onPlaying={() => {
+              setIsVideoRendering(true);
+              setBlackScreenWarning(false);
+            }}
+            onLoadedData={() => {
+              if (videoRef.current && videoRef.current.videoWidth > 0) {
+                setIsVideoRendering(true);
+                setBlackScreenWarning(false);
+              }
+            }}
+            onTimeUpdate={() => {
+              if (videoRef.current && videoRef.current.videoWidth > 0 && !isVideoRendering) {
+                setIsVideoRendering(true);
+                setBlackScreenWarning(false);
+              }
+            }}
           />
+
+          {/* SENSOR WARMING & BLACK SCREEN PREVENTION OVERLAY */}
+          {cameraActive && !isVideoRendering && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 bg-slate-950/95 text-center space-y-3 pointer-events-auto">
+              <div className="w-12 h-12 rounded-2xl bg-blue-600/20 text-blue-400 border border-blue-500/30 flex items-center justify-center animate-pulse shadow-lg shadow-blue-500/10">
+                <Camera className="w-6 h-6" />
+              </div>
+              <div className="space-y-1 max-w-xs">
+                <p className="text-sm font-bold text-white">Starting Camera Sensor...</p>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  {blackScreenWarning
+                    ? 'Camera display delayed by browser. Tap button below to wake video feed.'
+                    : 'Connecting live camera feed for QR & parcel barcode scanning.'}
+                </p>
+              </div>
+              {blackScreenWarning ? (
+                <button
+                  onClick={handleRestartOrWakeCamera}
+                  className="mt-1 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white text-xs font-bold shadow-lg shadow-blue-500/30 flex items-center gap-2 min-h-[44px] transition-all"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>Wake / Reload Camera (Kamera Restart Karein)</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-2 text-xs text-cyan-400 pt-1">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  <span>Loading frames...</span>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* ACTIVE CAMERA VIEW: Target Framing & Controls */}
           {cameraActive && (
@@ -411,7 +510,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 <div className="mt-3 text-center pointer-events-auto max-w-[90%]">
                   <span className="inline-block px-3 py-1 rounded-full text-[10px] sm:text-xs font-medium bg-[#090D14]/90 backdrop-blur-md text-cyan-300 border border-cyan-500/30 truncate max-w-full">
                     {scanMode === 'camera-barcode'
-                      ? 'Align parcel barcode inside box'
+                      ? 'Align QR code or parcel barcode inside box'
                       : 'Position shipping label in frame'}
                   </span>
                 </div>
@@ -433,6 +532,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     <Flashlight className="w-4 h-4" />
                   </button>
                 )}
+
+                {/* Wake / Reload Camera Button */}
+                <button
+                  onClick={handleRestartOrWakeCamera}
+                  className="p-2.5 sm:p-3 rounded-xl bg-black/60 border border-white/10 text-white hover:bg-black/80 backdrop-blur-md min-h-[44px] min-w-[44px] flex items-center justify-center transition-colors"
+                  title="Reload Camera (Fix Black Screen)"
+                  aria-label="Reload Camera"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                </button>
 
                 <button
                   onClick={handleFlipCamera}
@@ -487,10 +596,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
 
               <div className="space-y-1 px-2">
                 <h3 className="text-base sm:text-lg font-bold text-white">
-                  {scanMode === 'camera-barcode' ? 'Scan Parcel Barcode' : 'Read Shipping Label OCR'}
+                  {scanMode === 'camera-barcode' ? 'Scan QR Code or Barcode' : 'Read Shipping Label OCR'}
                 </h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Tap below to connect your mobile camera and scan Flipkart / Ekart logistics barcodes live.
+                  Tap below to connect your mobile camera and scan Flipkart / Ekart logistics QR codes & barcodes live.
                 </p>
               </div>
 
@@ -579,10 +688,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 <Upload className="w-6 sm:w-8 h-6 sm:h-8" />
               </div>
               <h3 className="text-sm sm:text-base font-bold text-white mb-1">
-                Upload Parcel Photo or Label
+                Upload Parcel Photo, QR Code or Label
               </h3>
               <p className="text-xs text-slate-400 max-w-sm mx-auto mb-4 leading-relaxed">
-                Select an image containing a barcode or printed Flipkart/Ekart shipping label.
+                Select an image containing a QR code, barcode, or printed Flipkart/Ekart shipping label.
               </p>
               <span className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white min-h-[44px] transition-colors shadow-sm">
                 Browse Files
@@ -607,7 +716,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               {isProcessingUpload && (
                 <div className="p-3.5 rounded-xl bg-blue-950/30 border border-blue-800/40 text-blue-300 text-xs flex items-center gap-2">
                   <RefreshCw className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
-                  <span className="truncate">Scanning image for barcodes & OCR parcel label text...</span>
+                  <span className="truncate">Scanning image for QR codes, barcodes & OCR parcel label text...</span>
                 </div>
               )}
 
@@ -618,7 +727,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     <span className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
                       <CheckCircle className="w-4 h-4 shrink-0" />
                       <span>
-                        Detected via {uploadDetectionSource === 'barcode' ? 'Barcode Scan' : 'Label OCR'}
+                        Detected via {uploadDetectionSource === 'barcode' ? 'QR / Barcode Scan' : 'Label OCR'}
                       </span>
                     </span>
                     <span className="text-[10px] text-slate-400 font-mono">
@@ -669,7 +778,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             </div>
             <div className="min-w-0 flex-1">
               <span className="text-[10px] sm:text-[11px] font-semibold text-blue-400 uppercase tracking-wider block">
-                {detectedCandidate.source === 'barcode' ? 'Barcode Decoded' : 'Label OCR Extracted'}
+                {detectedCandidate.source === 'ocr'
+                  ? 'Label OCR Extracted'
+                  : /qr/i.test(detectedCandidate.format)
+                  ? 'QR Code Decoded'
+                  : 'Barcode Decoded'}
               </span>
               <span className="text-sm sm:text-base md:text-lg font-mono font-bold text-white tracking-wide break-all block">
                 {detectedCandidate.id}
