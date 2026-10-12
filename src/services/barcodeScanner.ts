@@ -1,94 +1,458 @@
-import { BrowserMultiFormatReader } from '@zxing/browser';
-import { BarcodeFormat, DecodeHintType } from '@zxing/library';
+/**
+ * Advanced Multi-Stage Barcode & QR Code Scanning Engine
+ * High accuracy detection across QR, Code 128, Code 39, Code 93, EAN-13, EAN-8,
+ * UPC-A, UPC-E, ITF, Codabar, Data Matrix, PDF417, and Aztec formats.
+ */
 
-export interface ScanResult {
-  text: string;
-  format: string;
-  source: 'barcode' | 'ocr';
-}
+import {
+  MultiFormatReader,
+  BarcodeFormat,
+  DecodeHintType,
+  RGBLuminanceSource,
+  InvertedLuminanceSource,
+  BinaryBitmap,
+  HybridBinarizer,
+  GlobalHistogramBinarizer,
+  Result,
+  ResultPoint
+} from '@zxing/library';
+import { BrowserMultiFormatReader } from '@zxing/browser';
+import { DecodedBarcode, ScanResult, BoundingBox, Point } from '../types/index.js';
+export type { DecodedBarcode, ScanResult, BoundingBox, Point };
+import {
+  normalizeBarcodeFormatName,
+  calculateBarcodeConfidence
+} from './barcodeValidator.js';
+import {
+  createOffscreenCanvas,
+  adaptiveThreshold,
+  sharpenKernel,
+  rotateCanvas,
+  cropRegion
+} from './imagePreprocessor.js';
+import { validateTrackingId } from '../server/trackingService.js';
+
+// All supported barcode and 2D matrix formats configured explicitly
+export const SUPPORTED_BARCODE_FORMATS: BarcodeFormat[] = [
+  BarcodeFormat.QR_CODE,
+  BarcodeFormat.CODE_128,
+  BarcodeFormat.CODE_39,
+  BarcodeFormat.CODE_93,
+  BarcodeFormat.EAN_13,
+  BarcodeFormat.EAN_8,
+  BarcodeFormat.UPC_A,
+  BarcodeFormat.UPC_E,
+  BarcodeFormat.ITF,
+  BarcodeFormat.CODABAR,
+  BarcodeFormat.DATA_MATRIX,
+  BarcodeFormat.PDF_417,
+  BarcodeFormat.AZTEC
+];
 
 /**
- * Creates ZXing decoder hints explicitly configured with QR code & 1D barcode formats.
+ * Creates explicit ZXing decoder hints with all universal barcode and QR formats enabled
  */
-function createZXingHints(): Map<DecodeHintType, any> {
+export function createUniversalZXingHints(): Map<DecodeHintType, any> {
   const hints = new Map<DecodeHintType, any>();
-  hints.set(DecodeHintType.POSSIBLE_FORMATS, [
-    BarcodeFormat.QR_CODE,
-    BarcodeFormat.CODE_128,
-    BarcodeFormat.CODE_39,
-    BarcodeFormat.EAN_13,
-    BarcodeFormat.EAN_8,
-    BarcodeFormat.ITF,
-    BarcodeFormat.DATA_MATRIX,
-    BarcodeFormat.UPC_A,
-    BarcodeFormat.UPC_E,
-    BarcodeFormat.CODABAR
-  ]);
+  hints.set(DecodeHintType.POSSIBLE_FORMATS, SUPPORTED_BARCODE_FORMATS);
   hints.set(DecodeHintType.TRY_HARDER, true);
+  hints.set(DecodeHintType.CHARACTER_SET, 'UTF-8');
+  hints.set(DecodeHintType.ASSUME_CODE_39_CHECK_DIGIT, false);
+  hints.set(DecodeHintType.ENABLE_CODE_39_EXTENDED_MODE, true);
   return hints;
 }
 
 /**
- * Decode a barcode or QR code from an Image element or Canvas
+ * Converts ZXing ResultPoints into normalized BoundingBox and Point array
+ */
+function extractBoundingBoxFromResultPoints(
+  points: ResultPoint[] | undefined,
+  canvasWidth: number,
+  canvasHeight: number
+): { boundingBox: BoundingBox | null; cornerPoints: Point[] | null } {
+  if (!points || points.length === 0) {
+    return { boundingBox: null, cornerPoints: null };
+  }
+
+  let minX = canvasWidth;
+  let minY = canvasHeight;
+  let maxX = 0;
+  let maxY = 0;
+
+  const cornerPoints: Point[] = points.map((pt) => {
+    const x = Math.max(0, Math.min(canvasWidth, pt.getX()));
+    const y = Math.max(0, Math.min(canvasHeight, pt.getY()));
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    return { x: Math.round(x), y: Math.round(y) };
+  });
+
+  const width = Math.max(1, maxX - minX);
+  const height = Math.max(1, maxY - minY);
+
+  return {
+    boundingBox: {
+      x: Math.round(minX),
+      y: Math.round(minY),
+      width: Math.round(width),
+      height: Math.round(height)
+    },
+    cornerPoints
+  };
+}
+
+/**
+ * Transforms a decoded result into a standardized DecodedBarcode structure
+ */
+function buildDecodedBarcode(
+  rawText: string,
+  rawFormat: string | number,
+  points?: ResultPoint[],
+  canvasWidth = 1000,
+  canvasHeight = 1000
+): DecodedBarcode {
+  const trimmed = rawText.trim();
+  const format = normalizeBarcodeFormatName(rawFormat);
+  const confidenceData = calculateBarcodeConfidence(format, trimmed);
+  const validation = validateTrackingId(trimmed);
+
+  const { boundingBox, cornerPoints } = extractBoundingBoxFromResultPoints(
+    points,
+    canvasWidth,
+    canvasHeight
+  );
+
+  return {
+    rawValue: trimmed,
+    normalizedId: validation.normalizedId || trimmed.toUpperCase(),
+    format,
+    confidence: confidenceData.confidence,
+    checksumValid: confidenceData.checksumValid,
+    boundingBox,
+    cornerPoints,
+    timestamp: Date.now(),
+    source: 'barcode',
+    extractedType: validation.type,
+    rawPayload: trimmed
+  };
+}
+
+/**
+ * Attempts low-level ZXing decoding on an RGBA canvas using multiple binarization strategies
+ */
+function decodeFromCanvasWithZXing(
+  canvas: HTMLCanvasElement,
+  reader: MultiFormatReader
+): { result: Result | null; pass: string } {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { result: null, pass: 'none' };
+
+  const width = canvas.width;
+  const height = canvas.height;
+  if (width <= 0 || height <= 0) return { result: null, pass: 'none' };
+
+  const imgData = ctx.getImageData(0, 0, width, height);
+  const luminanceSource = new RGBLuminanceSource(imgData.data, width, height);
+
+  // Strategy 1: HybridBinarizer (best for high-frequency QR and clean 1D barcodes)
+  try {
+    const bitmap = new BinaryBitmap(new HybridBinarizer(luminanceSource));
+    const res = reader.decode(bitmap);
+    if (res && res.getText()) {
+      return { result: res, pass: 'hybrid' };
+    }
+  } catch (_) {
+    // Continue to next strategy
+  }
+
+  // Strategy 2: GlobalHistogramBinarizer (recovers codes with uneven glare, shadows, or plastic flyer reflections)
+  try {
+    const bitmap = new BinaryBitmap(new GlobalHistogramBinarizer(luminanceSource));
+    const res = reader.decode(bitmap);
+    if (res && res.getText()) {
+      return { result: res, pass: 'global-histogram' };
+    }
+  } catch (_) {
+    // Continue to next strategy
+  }
+
+  // Strategy 3: InvertedLuminanceSource (decodes inverted white-on-black barcodes and dark mode QR codes)
+  try {
+    const invertedSource = new InvertedLuminanceSource(luminanceSource);
+    const bitmap = new BinaryBitmap(new HybridBinarizer(invertedSource));
+    const res = reader.decode(bitmap);
+    if (res && res.getText()) {
+      return { result: res, pass: 'inverted' };
+    }
+  } catch (_) {
+    // Continue to next strategy
+  }
+
+  return { result: null, pass: 'failed' };
+}
+
+/**
+ * Universal Multi-Stage Barcode Decoder for static images or canvas elements.
+ * Runs hardware-accelerated Native BarcodeDetector, followed by multi-pass ZXing
+ * (Hybrid, GlobalHistogram, Inverted, Rotated 90°/270°, and Adaptive Thresholding).
  */
 export async function decodeBarcodeFromImage(
   imageSource: HTMLImageElement | HTMLCanvasElement
 ): Promise<ScanResult | null> {
-  // 1. Try Native BarcodeDetector if available (hardware accelerated)
+  const candidates: DecodedBarcode[] = [];
+  const candidateKeys = new Set<string>();
+
+  const addCandidate = (c: DecodedBarcode) => {
+    const key = `${c.format}:${c.rawValue}`;
+    if (!candidateKeys.has(key)) {
+      candidateKeys.add(key);
+      candidates.push(c);
+    }
+  };
+
+  // 1. Pass 1: Hardware-Accelerated Native BarcodeDetector (Chromium / Android)
   if (typeof window !== 'undefined' && 'BarcodeDetector' in window) {
     try {
-      const detector = new (window as any).BarcodeDetector({
-        formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'itf', 'data_matrix', 'upc_a', 'upc_e']
-      });
+      let supportedFormats = [
+        'qr_code',
+        'code_128',
+        'code_39',
+        'code_93',
+        'ean_13',
+        'ean_8',
+        'itf',
+        'codabar',
+        'data_matrix',
+        'pdf417',
+        'upc_a',
+        'upc_e',
+        'aztec'
+      ];
+      if (typeof (window as any).BarcodeDetector.getSupportedFormats === 'function') {
+        const available = await (window as any).BarcodeDetector.getSupportedFormats();
+        if (Array.isArray(available) && available.length > 0) {
+          supportedFormats = available;
+        }
+      }
+
+      const detector = new (window as any).BarcodeDetector({ formats: supportedFormats });
       const barcodes = await detector.detect(imageSource);
+
       if (barcodes && barcodes.length > 0) {
-        const primary = barcodes[0];
-        const isQr = primary.format === 'qr_code' || primary.format === 'QR_CODE';
-        return {
-          text: primary.rawValue.trim().toUpperCase(),
-          format: isQr ? 'QR_CODE' : (primary.format || 'code_128'),
-          source: 'barcode'
-        };
+        for (const code of barcodes) {
+          const raw = code.rawValue ? code.rawValue.trim() : '';
+          if (!raw) continue;
+
+          let cornerPoints: Point[] | null = null;
+          let boundingBox: BoundingBox | null = null;
+
+          if (code.cornerPoints && Array.isArray(code.cornerPoints)) {
+            cornerPoints = code.cornerPoints.map((pt: any) => ({
+              x: Math.round(pt.x),
+              y: Math.round(pt.y)
+            }));
+          }
+          if (code.boundingBox) {
+            boundingBox = {
+              x: Math.round(code.boundingBox.x || 0),
+              y: Math.round(code.boundingBox.y || 0),
+              width: Math.round(code.boundingBox.width || 0),
+              height: Math.round(code.boundingBox.height || 0)
+            };
+          }
+
+          const format = normalizeBarcodeFormatName(code.format || 'code_128');
+          const confidenceData = calculateBarcodeConfidence(format, raw);
+          const validation = validateTrackingId(raw);
+
+          addCandidate({
+            rawValue: raw,
+            normalizedId: validation.normalizedId || raw.toUpperCase(),
+            format,
+            confidence: confidenceData.confidence,
+            checksumValid: confidenceData.checksumValid,
+            boundingBox,
+            cornerPoints,
+            timestamp: Date.now(),
+            source: 'barcode',
+            extractedType: validation.type,
+            rawPayload: raw
+          });
+        }
       }
     } catch (e) {
-      console.debug('Native BarcodeDetector pass failed, falling back to ZXing:', e);
+      console.debug('Native BarcodeDetector pass failed, progressing to multi-pass ZXing:', e);
     }
   }
 
-  // 2. ZXing BrowserMultiFormatReader with explicit QR & Barcode hints
-  try {
-    const hints = createZXingHints();
-    const reader = new BrowserMultiFormatReader(hints);
-    let result: any = null;
-    if (imageSource instanceof HTMLImageElement) {
-      result = await reader.decodeFromImageElement(imageSource);
+  // Prepare standard working canvas for ZXing passes
+  const srcW = imageSource instanceof HTMLImageElement ? imageSource.naturalWidth || imageSource.width : imageSource.width;
+  const srcH = imageSource instanceof HTMLImageElement ? imageSource.naturalHeight || imageSource.height : imageSource.height;
+
+  const baseCanvas = createOffscreenCanvas(srcW, srcH);
+  const baseCtx = baseCanvas.getContext('2d', { willReadFrequently: true });
+  if (baseCtx) {
+    baseCtx.drawImage(imageSource, 0, 0, srcW, srcH);
+  }
+
+  const reader = new MultiFormatReader();
+  reader.setHints(createUniversalZXingHints());
+
+  // Pass 2, 3, 4: Multi-strategy ZXing on base canvas (Hybrid, GlobalHistogram, Inverted)
+  const baseDecoded = decodeFromCanvasWithZXing(baseCanvas, reader);
+  if (baseDecoded.result) {
+    addCandidate(
+      buildDecodedBarcode(
+        baseDecoded.result.getText(),
+        baseDecoded.result.getBarcodeFormat(),
+        baseDecoded.result.getResultPoints(),
+        srcW,
+        srcH
+      )
+    );
+  }
+
+  // Pass 5: 90° and 270° Rotation Passes (recovers vertical barcodes on package sides)
+  if (candidates.length === 0) {
+    const rot90 = rotateCanvas(baseCanvas, 90);
+    const rot90Decoded = decodeFromCanvasWithZXing(rot90, reader);
+    if (rot90Decoded.result) {
+      addCandidate(
+        buildDecodedBarcode(
+          rot90Decoded.result.getText(),
+          rot90Decoded.result.getBarcodeFormat(),
+          undefined,
+          rot90.width,
+          rot90.height
+        )
+      );
     } else {
-      result = await reader.decodeFromCanvas(imageSource);
+      const rot270 = rotateCanvas(baseCanvas, 270);
+      const rot270Decoded = decodeFromCanvasWithZXing(rot270, reader);
+      if (rot270Decoded.result) {
+        addCandidate(
+          buildDecodedBarcode(
+            rot270Decoded.result.getText(),
+            rot270Decoded.result.getBarcodeFormat(),
+            undefined,
+            rot270.width,
+            rot270.height
+          )
+        );
+      }
     }
-    if (result && result.getText()) {
-      const formatStr = result.getBarcodeFormat() ? String(result.getBarcodeFormat()) : 'CODE_128';
-      const isQr = formatStr.includes('QR') || formatStr === '11'; // BarcodeFormat.QR_CODE is enum index 11
-      return {
-        text: result.getText().trim().toUpperCase(),
-        format: isQr ? 'QR_CODE' : formatStr,
-        source: 'barcode'
-      };
-    }
-  } catch (err) {
-    // Barcode not found in image
   }
 
-  return null;
+  // Pass 6: Adaptive Thresholding & Sharpening (for faded thermal paper & low contrast labels)
+  if (candidates.length === 0 && baseCtx) {
+    const filterCanvas = createOffscreenCanvas(srcW, srcH);
+    const filterCtx = filterCanvas.getContext('2d', { willReadFrequently: true });
+    if (filterCtx) {
+      filterCtx.drawImage(baseCanvas, 0, 0);
+      // Apply integral-image adaptive thresholding
+      adaptiveThreshold(filterCtx, srcW, srcH, 25, 6);
+
+      const filterDecoded = decodeFromCanvasWithZXing(filterCanvas, reader);
+      if (filterDecoded.result) {
+        addCandidate(
+          buildDecodedBarcode(
+            filterDecoded.result.getText(),
+            filterDecoded.result.getBarcodeFormat(),
+            filterDecoded.result.getResultPoints(),
+            srcW,
+            srcH
+          )
+        );
+      } else {
+        // Try sharpening kernel
+        filterCtx.drawImage(baseCanvas, 0, 0);
+        sharpenKernel(filterCtx, srcW, srcH);
+        const sharpDecoded = decodeFromCanvasWithZXing(filterCanvas, reader);
+        if (sharpDecoded.result) {
+          addCandidate(
+            buildDecodedBarcode(
+              sharpDecoded.result.getText(),
+              sharpDecoded.result.getBarcodeFormat(),
+              sharpDecoded.result.getResultPoints(),
+              srcW,
+              srcH
+            )
+          );
+        }
+      }
+    }
+  }
+
+  // Pass 7: Multi-Region of Interest (Upper, Middle, Lower crops for dense parcel labels)
+  if (candidates.length === 0 && srcH > 400) {
+    const regions = [
+      { y: 0, h: Math.round(srcH * 0.5) }, // Top half
+      { y: Math.round(srcH * 0.25), h: Math.round(srcH * 0.5) }, // Middle
+      { y: Math.round(srcH * 0.5), h: Math.round(srcH * 0.5) } // Bottom half
+    ];
+
+    for (const region of regions) {
+      const cropped = cropRegion(baseCanvas, 0, region.y, srcW, region.h);
+      const cropDecoded = decodeFromCanvasWithZXing(cropped, reader);
+      if (cropDecoded.result) {
+        addCandidate(
+          buildDecodedBarcode(
+            cropDecoded.result.getText(),
+            cropDecoded.result.getBarcodeFormat(),
+            undefined,
+            srcW,
+            region.h
+          )
+        );
+        break;
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  // Rank candidates: prioritize verified courier AWBs (FMPC, FMPP, OD) and codes with valid checksums
+  candidates.sort((a, b) => {
+    const aIsCourier = /^(FMP|OD|FM|NAHC|MPLK)/i.test(a.normalizedId);
+    const bIsCourier = /^(FMP|OD|FM|NAHC|MPLK)/i.test(b.normalizedId);
+    if (aIsCourier && !bIsCourier) return -1;
+    if (!aIsCourier && bIsCourier) return 1;
+
+    // Checksum verified has higher precedence
+    if (a.checksumValid && !b.checksumValid) return -1;
+    if (!a.checksumValid && b.checksumValid) return 1;
+
+    // Higher confidence wins
+    return b.confidence - a.confidence;
+  });
+
+  const primary = candidates[0];
+
+  return {
+    text: primary.normalizedId || primary.rawValue,
+    format: primary.format,
+    source: 'barcode',
+    confidence: primary.confidence,
+    boundingBox: primary.boundingBox,
+    cornerPoints: primary.cornerPoints,
+    timestamp: primary.timestamp,
+    allCandidates: candidates
+  };
 }
 
 /**
- * Mobile-Optimized Live Camera Controller
- * Supports multi-tier constraint fallbacks, black-screen prevention, Android autoplay policies, and safe track lifecycle.
+ * Production-Grade Mobile Camera Controller
+ * Features multi-tier constraint fallbacks, hardware/software zoom, safe track lifecycle,
+ * tap-to-focus, black-screen recovery, and multi-pass decoding cadence.
  */
 export class LiveCameraController {
   private videoElement: HTMLVideoElement | null = null;
   private mediaStream: MediaStream | null = null;
-  private reader: BrowserMultiFormatReader | null = null;
+  private reader: MultiFormatReader | null = null;
   private isScanning = false;
   private torchEnabled = false;
   private currentRequestId = 0;
@@ -96,15 +460,30 @@ export class LiveCameraController {
   private offscreenCanvas: HTMLCanvasElement | null = null;
   private nativeDetector: any = null;
   private blackScreenTimer: any = null;
+  private currentZoom = 1.0;
 
   constructor() {
-    const hints = createZXingHints();
-    this.reader = new BrowserMultiFormatReader(hints);
+    this.reader = new MultiFormatReader();
+    this.reader.setHints(createUniversalZXingHints());
 
     if (typeof window !== 'undefined' && 'BarcodeDetector' in window) {
       try {
         this.nativeDetector = new (window as any).BarcodeDetector({
-          formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'itf', 'data_matrix', 'upc_a', 'upc_e']
+          formats: [
+            'qr_code',
+            'code_128',
+            'code_39',
+            'code_93',
+            'ean_13',
+            'ean_8',
+            'itf',
+            'codabar',
+            'data_matrix',
+            'pdf417',
+            'upc_a',
+            'upc_e',
+            'aztec'
+          ]
         });
       } catch (_) {
         try {
@@ -140,7 +519,6 @@ export class LiveCameraController {
     const requestId = ++this.currentRequestId;
     this.videoElement = videoElement;
 
-    // Verify browser supports mediaDevices API
     if (
       typeof navigator === 'undefined' ||
       !navigator.mediaDevices ||
@@ -154,7 +532,6 @@ export class LiveCameraController {
       return false;
     }
 
-    // Set mobile-essential video attributes BEFORE attaching stream
     videoElement.playsInline = true;
     videoElement.autoplay = true;
     videoElement.muted = true;
@@ -164,19 +541,18 @@ export class LiveCameraController {
     videoElement.setAttribute('autoplay', 'true');
     videoElement.setAttribute('muted', 'true');
 
-    // Multi-tier constraint fallbacks for broad mobile hardware compatibility.
-    // Avoid hardware-locking advanced properties that crash Camera2 HAL or cause blank sensor feeds.
+    // Multi-tier constraint fallbacks prioritizing rear camera
     const constraintTiers: MediaStreamConstraints[] = [
-      // Tier 1: Ideal rear-camera with HD dimensions
+      // Tier 1: Ideal rear-camera with 1080p / 720p HD dimensions
       {
         video: {
           facingMode: { ideal: facingMode },
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
+          width: { ideal: 1280, min: 640 },
+          height: { ideal: 720, min: 480 }
         },
         audio: false
       },
-      // Tier 2: Rear camera with standard VGA dimensions (extremely reliable on low-end Android)
+      // Tier 2: Standard VGA (extremely stable on budget Android hardware)
       {
         video: {
           facingMode: { ideal: facingMode },
@@ -199,7 +575,7 @@ export class LiveCameraController {
         },
         audio: false
       },
-      // Tier 5: Universal video fallback
+      // Tier 5: Universal fallback
       {
         video: true,
         audio: false
@@ -210,9 +586,7 @@ export class LiveCameraController {
     let lastError: Error | null = null;
 
     for (const constraints of constraintTiers) {
-      if (this.currentRequestId !== requestId) {
-        return false;
-      }
+      if (this.currentRequestId !== requestId) return false;
       try {
         stream = await navigator.mediaDevices.getUserMedia(constraints);
         if (stream) break;
@@ -242,7 +616,7 @@ export class LiveCameraController {
 
     this.mediaStream = stream;
 
-    // Listen to video tracks for mute/unmute events (common reason for black screen on Android)
+    // Listen to onunmute to revive stalled frames on Android
     const videoTrack = stream.getVideoTracks()[0];
     if (videoTrack) {
       videoTrack.onunmute = () => {
@@ -252,14 +626,12 @@ export class LiveCameraController {
       };
     }
 
-    // Attach stream to video element
     try {
       videoElement.srcObject = stream;
     } catch (_) {
       (videoElement as any).src = window.URL.createObjectURL(stream as any);
     }
 
-    // Force mobile video playback and resume
     const forcePlayback = async () => {
       try {
         await videoElement.play();
@@ -270,15 +642,13 @@ export class LiveCameraController {
               videoElement.play().catch(() => {});
             }
           }, 150);
-        } else {
-          console.warn('Camera play warning:', err);
         }
       }
     };
 
     await forcePlayback();
 
-    // Monitor for actual visible frame rendering (avoids premature black screen)
+    // Await ready state and positive dimensions before signaling ready
     await new Promise<void>((resolve) => {
       if (videoElement.readyState >= 2 && videoElement.videoWidth > 0) {
         if (onReadyToRender) onReadyToRender();
@@ -307,20 +677,15 @@ export class LiveCameraController {
       videoElement.addEventListener('playing', onReady, { once: true });
       videoElement.addEventListener('timeupdate', onReady, { once: true });
 
-      // Fallback timeout in case timeupdate event is slow on Android WebView
       setTimeout(onReady, 800);
     });
 
-    if (this.currentRequestId !== requestId) {
-      return false;
-    }
+    if (this.currentRequestId !== requestId) return false;
 
-    // Start Black Screen Watchdog:
-    // If the video element remains with 0 dimensions or paused after 2 seconds, force-retry play()
+    // Watchdog timer: revive stalled playback after 2s if paused or 0 dimensions
     this.blackScreenTimer = setTimeout(() => {
       if (this.currentRequestId === requestId && this.videoElement) {
         if (this.videoElement.videoWidth === 0 || this.videoElement.paused) {
-          console.warn('Black screen detected by watchdog, reviving camera feed...');
           this.wakeOrRetryPlayback();
         }
       }
@@ -331,9 +696,6 @@ export class LiveCameraController {
     return true;
   }
 
-  /**
-   * Explicitly attempts to re-play and wake up a frozen or black video element
-   */
   async wakeOrRetryPlayback(): Promise<boolean> {
     if (!this.videoElement || !this.mediaStream) return false;
     try {
@@ -343,13 +705,10 @@ export class LiveCameraController {
         await this.videoElement.play();
       }
       return this.isVideoRendering();
-    } catch (e) {
-      console.debug('Failed to wake camera playback:', e);
+    } catch (_) {
       return false;
     }
   }
-
-  private currentZoom = 1.0;
 
   getZoomCapabilities(): { min: number; max: number; step: number } | null {
     if (!this.mediaStream) return null;
@@ -384,9 +743,7 @@ export class LiveCameraController {
         });
         return true;
       }
-    } catch (err) {
-      console.debug('Hardware zoom constraint not applicable:', err);
-    }
+    } catch (_) {}
     return false;
   }
 
@@ -404,16 +761,20 @@ export class LiveCameraController {
     }
   }
 
+  /**
+   * Optimized real-time decoding cadence (~85ms).
+   * Alternates between Center-Crop ROI (dense codes) and Full-Frame (wide angle).
+   */
   private startDecodingLoop(
     onScan: (result: ScanResult) => void,
     _onError?: (error: Error) => void
   ) {
     let lastScanTime = 0;
-    const scanInterval = 85; // 85ms interval for ultra-fast, snappy QR & barcode detection
+    const scanInterval = 85;
     let tickCount = 0;
 
     if (!this.offscreenCanvas) {
-      this.offscreenCanvas = document.createElement('canvas');
+      this.offscreenCanvas = createOffscreenCanvas(640, 480);
     }
     const canvas = this.offscreenCanvas;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -430,19 +791,24 @@ export class LiveCameraController {
         lastScanTime = now;
         tickCount++;
 
-        // 1. Try native BarcodeDetector first on full video (hardware accelerated, ultra-fast)
+        // 1. Native BarcodeDetector on full frame (hardware accelerated, lowest latency)
         if (this.nativeDetector) {
           try {
             const barcodes = await this.nativeDetector.detect(this.videoElement);
             if (barcodes && barcodes.length > 0) {
               const code = barcodes[0];
-              const text = code.rawValue?.trim().toUpperCase();
+              const text = code.rawValue?.trim();
               if (text && text.length >= 4) {
-                const isQr = code.format === 'qr_code' || code.format === 'QR_CODE';
+                const format = normalizeBarcodeFormatName(code.format || 'code_128');
+                const confidenceData = calculateBarcodeConfidence(format, text);
+                const validation = validateTrackingId(text);
+
                 onScan({
-                  text,
-                  format: isQr ? 'QR_CODE' : (code.format || 'code_128'),
-                  source: 'barcode'
+                  text: validation.normalizedId || text.toUpperCase(),
+                  format,
+                  source: 'barcode',
+                  confidence: confidenceData.confidence,
+                  timestamp: Date.now()
                 });
                 return;
               }
@@ -450,17 +816,14 @@ export class LiveCameraController {
           } catch (_) {}
         }
 
-        // 2. High-Precision ZXing Multi-Format Engine
+        // 2. High-Precision ZXing Multi-Format Pipeline with Alternating Cadence
         try {
           if (this.reader && this.videoElement && ctx) {
             const vw = this.videoElement.videoWidth;
             const vh = this.videoElement.videoHeight;
 
-            // Dual-Pass Strategy:
-            // Alternate between:
-            // (a) High-Resolution Center Crop (Target Box ROI) for small/dense barcodes & QR codes
-            // (b) Full-Frame View for wide angle scanning
-            const isCenterCropPass = tickCount % 2 === 0;
+            // Alternate between Center Crop ROI (odd ticks) and Full Frame (even ticks)
+            const isCenterCropPass = tickCount % 2 !== 0;
 
             if (isCenterCropPass) {
               // Center Region of Interest (70% width, 65% height)
@@ -472,9 +835,9 @@ export class LiveCameraController {
               canvas.width = cropW;
               canvas.height = cropH;
 
-              // Apply contrast boost for plastic flyer reflections on every 4th cycle
-              if (tickCount % 4 === 0) {
-                ctx.filter = 'contrast(1.3) brightness(1.05)';
+              // Periodic contrast enhancement for plastic flyer reflection
+              if (tickCount % 4 === 1) {
+                ctx.filter = 'contrast(1.25) brightness(1.05)';
               } else {
                 ctx.filter = 'none';
               }
@@ -490,26 +853,34 @@ export class LiveCameraController {
               ctx.drawImage(this.videoElement, 0, 0, targetWidth, targetHeight);
             }
 
-            const result = await this.reader.decodeFromCanvas(canvas);
-            if (result && result.getText()) {
-              const text = result.getText().trim().toUpperCase();
+            const decoded = decodeFromCanvasWithZXing(canvas, this.reader);
+            if (decoded.result && decoded.result.getText()) {
+              const text = decoded.result.getText().trim();
               if (text && text.length >= 4) {
-                const formatStr = result.getBarcodeFormat()
-                  ? String(result.getBarcodeFormat())
-                  : 'CODE_128';
-                const isQr = formatStr.includes('QR') || formatStr === '11';
+                const format = normalizeBarcodeFormatName(decoded.result.getBarcodeFormat());
+                const confidenceData = calculateBarcodeConfidence(format, text);
+                const validation = validateTrackingId(text);
+
+                const { boundingBox, cornerPoints } = extractBoundingBoxFromResultPoints(
+                  decoded.result.getResultPoints(),
+                  canvas.width,
+                  canvas.height
+                );
+
                 onScan({
-                  text,
-                  format: isQr ? 'QR_CODE' : formatStr,
-                  source: 'barcode'
+                  text: validation.normalizedId || text.toUpperCase(),
+                  format,
+                  source: 'barcode',
+                  confidence: confidenceData.confidence,
+                  boundingBox,
+                  cornerPoints,
+                  timestamp: Date.now()
                 });
                 return;
               }
             }
           }
-        } catch (_) {
-          // Expected on frames without a recognizable code
-        }
+        } catch (_) {}
       }
 
       if (this.isScanning) {
@@ -534,8 +905,7 @@ export class LiveCameraController {
         advanced: [{ torch: this.torchEnabled }]
       });
       return this.torchEnabled;
-    } catch (err) {
-      console.warn('Torch toggle not supported on this device:', err);
+    } catch (_) {
       return false;
     }
   }

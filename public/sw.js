@@ -5,7 +5,8 @@ const ASSETS_TO_CACHE = [
   '/index.html',
   '/manifest.webmanifest',
   '/icons/icon-192.svg',
-  '/icons/icon-512.svg'
+  '/icons/icon-512.svg',
+  '/sounds/scan-success.mp3'
 ];
 
 self.addEventListener('install', (event) => {

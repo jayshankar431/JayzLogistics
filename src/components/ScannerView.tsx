@@ -64,7 +64,6 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const [isBatchMode, setIsBatchMode] = useState(false);
   const [batchScannedIds, setBatchScannedIds] = useState<string[]>([]);
   const [focusRing, setFocusRing] = useState<{ x: number; y: number; show: boolean } | null>(null);
-  const [isTargetLocked, setIsTargetLocked] = useState(false);
   const [scanFeedbackToast, setScanFeedbackToast] = useState<string | null>(null);
 
   // Candidate detected in camera
@@ -72,6 +71,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     id: string;
     format: string;
     source: 'barcode' | 'ocr';
+    confidence?: number;
+    extractedType?: string;
   } | null>(null);
 
   // OCR state
@@ -88,6 +89,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const [uploadCandidateId, setUploadCandidateId] = useState<string>('');
   const [uploadDetectionSource, setUploadDetectionSource] = useState<'barcode' | 'ocr' | null>(null);
   const [uploadScanError, setUploadScanError] = useState<string | null>(null);
+  const [uploadCandidatesList, setUploadCandidatesList] = useState<
+    Array<{ id: string; format: string; type: string; confidence: number; source: 'barcode' | 'ocr' }>
+  >([]);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cameraControllerRef = useRef<LiveCameraController | null>(null);
@@ -152,7 +156,12 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   };
 
   // Handler for valid scan candidate
-  const handleValidScanDetected = useCallback((id: string, format: string, source: 'barcode' | 'ocr') => {
+  const handleValidScanDetected = useCallback((
+    id: string,
+    format: string,
+    source: 'barcode' | 'ocr',
+    confidence?: number
+  ) => {
     const now = Date.now();
     // Debounce duplicate scans within 1.6 seconds
     if (lastScannedRef.current.id === id && now - lastScannedRef.current.time < 1600) {
@@ -172,13 +181,6 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     }
 
     lastScannedRef.current = { id: validation.normalizedId, time: now };
-    
-    // Trigger visual target lock pulse (viewfinder turns neon emerald green)
-    setIsTargetLocked(true);
-    setTimeout(() => {
-      if (isMountedRef.current) setIsTargetLocked(false);
-    }, 600);
-
     onPlaySuccess();
 
     // If Batch / Continuous Mode is active
@@ -196,7 +198,13 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       return;
     }
 
-    setDetectedCandidate({ id: validation.normalizedId, format, source });
+    setDetectedCandidate({
+      id: validation.normalizedId,
+      format,
+      source,
+      confidence,
+      extractedType: validation.type
+    });
 
     if (autoTrackOnScan) {
       onScanComplete(validation.normalizedId, format);
@@ -218,7 +226,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         facingMode,
         (result: ScanResult) => {
           if (!isMountedRef.current) return;
-          handleValidScanDetected(result.text, result.format, 'barcode');
+          handleValidScanDetected(result.text, result.format, 'barcode', result.confidence);
         },
         (err: Error) => {
           if (!isMountedRef.current) return;
@@ -436,45 +444,93 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       setIsProcessingUpload(true);
       setUploadDetectionSource(null);
       setUploadCandidateId('');
+      setUploadCandidatesList([]);
+      setUploadScanError(null);
 
       const img = new Image();
       img.onload = async () => {
         try {
-          // Pass 1: Attempt Barcode decoding from image
+          const detectedList: Array<{ id: string; format: string; type: string; confidence: number; source: 'barcode' | 'ocr' }> = [];
+
+          // Pass 1: Multi-stage Barcode decoding (Native, ZXing Hybrid, GlobalHistogram, Inverted, Rotated 90°/270°, Adaptive)
           const barcodeResult = await decodeBarcodeFromImage(img);
           if (barcodeResult) {
-            const validation = validateTrackingId(barcodeResult.text);
-            if (validation.valid) {
-              setUploadCandidateId(validation.normalizedId);
-              setUploadDetectionSource('barcode');
-              setUploadScanError(null);
-              onPlaySuccess();
-              setIsProcessingUpload(false);
-              return;
+            if (barcodeResult.allCandidates && barcodeResult.allCandidates.length > 0) {
+              for (const cand of barcodeResult.allCandidates) {
+                const normId = cand.normalizedId || cand.rawValue;
+                if (!detectedList.some((d) => d.id === normId)) {
+                  detectedList.push({
+                    id: normId,
+                    format: cand.format,
+                    type: cand.extractedType || cand.format,
+                    confidence: cand.confidence,
+                    source: 'barcode'
+                  });
+                }
+              }
+            } else {
+              const validation = validateTrackingId(barcodeResult.text);
+              const normId = validation.normalizedId || barcodeResult.text;
+              detectedList.push({
+                id: normId,
+                format: barcodeResult.format,
+                type: validation.type,
+                confidence: barcodeResult.confidence || 0.95,
+                source: 'barcode'
+              });
             }
           }
 
-          // Pass 2: Fallback to OCR text recognition
-          const { candidates } = await recognizeTrackingIdFromImage(img);
-          if (candidates.length > 0) {
-            const top = candidates[0];
-            const validation = validateTrackingId(top.id);
-            if (validation.valid) {
-              setUploadCandidateId(validation.normalizedId);
-              setUploadDetectionSource('ocr');
-              setUploadScanError(null);
-              onPlaySuccess();
-              setIsProcessingUpload(false);
-              return;
+          // Pass 2: High-accuracy OCR on shipping slip
+          // Run OCR if no barcode was found, OR if the decoded barcode is not an Ekart/Flipkart courier AWB
+          const hasCourierAwb = detectedList.some((d) => /^(FMP|OD|FM|NAHC|MPLK|SPEED)/i.test(d.id));
+          if (!hasCourierAwb) {
+            try {
+              const { candidates } = await recognizeTrackingIdFromImage(img);
+              for (const cand of candidates) {
+                if (!detectedList.some((d) => d.id === cand.id)) {
+                  detectedList.push({
+                    id: cand.id,
+                    format: cand.type,
+                    type: cand.type,
+                    confidence: cand.confidence,
+                    source: 'ocr'
+                  });
+                }
+              }
+            } catch (ocrErr) {
+              console.debug('OCR fallback error during upload scan:', ocrErr);
             }
           }
 
-          // Neither barcode nor OCR found a valid tracking ID
-          setUploadScanError('Is photo me koi valid Ekart / Flipkart barcode ya shipping tracking ID nahi mila. Kripya saaf photo upload karein ya ID type karein.');
+          if (detectedList.length > 0) {
+            // Rank candidates: prioritize Ekart/Flipkart identifiers and higher confidence
+            detectedList.sort((a, b) => {
+              const aIsCourier = /^(FMP|OD|FM|NAHC|MPLK)/i.test(a.id);
+              const bIsCourier = /^(FMP|OD|FM|NAHC|MPLK)/i.test(b.id);
+              if (aIsCourier && !bIsCourier) return -1;
+              if (!aIsCourier && bIsCourier) return 1;
+              return b.confidence - a.confidence;
+            });
+
+            const top = detectedList[0];
+            setUploadCandidateId(top.id);
+            setUploadDetectionSource(top.source);
+            setUploadCandidatesList(detectedList);
+            setUploadScanError(null);
+            onPlaySuccess();
+            setIsProcessingUpload(false);
+            return;
+          }
+
+          // Neither barcode nor OCR found a valid identifier
+          setUploadScanError('Is photo me koi scannable barcode, QR code ya printed Ekart/Flipkart tracking number nahi mila. Kripya photo ki lighting aur focus check karein ya manually ID enter karein.');
+          setUploadCandidatesList([]);
           onPlayError();
         } catch (err) {
           console.error('Gallery image scan error:', err);
           setUploadScanError('Image decode karne me error aayi. Kripya dusri photo upload karein.');
+          setUploadCandidatesList([]);
           onPlayError();
         } finally {
           setIsProcessingUpload(false);
@@ -630,17 +686,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             }}
           />
 
-          {/* TAP-TO-FOCUS ANIMATED RETICLE */}
+          {/* TAP-TO-FOCUS CLEAN RETICLE */}
           {focusRing?.show && (
             <div
               style={{ left: focusRing.x - 22, top: focusRing.y - 22 }}
-              className="absolute pointer-events-none w-11 h-11 border-2 border-yellow-400 rounded-lg animate-ping opacity-75 z-30"
-            />
-          )}
-          {focusRing?.show && (
-            <div
-              style={{ left: focusRing.x - 22, top: focusRing.y - 22 }}
-              className="absolute pointer-events-none w-11 h-11 border border-yellow-300 rounded-lg z-30 shadow-[0_0_12px_#facc15] flex items-center justify-center"
+              className="absolute pointer-events-none w-11 h-11 border border-yellow-300 rounded-lg z-30 shadow-md flex items-center justify-center"
             >
               <div className="w-1.5 h-1.5 rounded-full bg-yellow-400" />
             </div>
@@ -649,7 +699,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           {/* SENSOR WARMING & BLACK SCREEN PREVENTION OVERLAY */}
           {cameraActive && !isVideoRendering && (
             <div className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 bg-slate-950/95 text-center space-y-3 pointer-events-auto">
-              <div className="w-12 h-12 rounded-2xl bg-blue-600/20 text-blue-400 border border-blue-500/30 flex items-center justify-center animate-pulse shadow-lg shadow-blue-500/10">
+              <div className="w-12 h-12 rounded-2xl bg-blue-600/20 text-blue-400 border border-blue-500/30 flex items-center justify-center shadow-lg shadow-blue-500/10">
                 <Camera className="w-6 h-6" />
               </div>
               <div className="space-y-1 max-w-xs">
@@ -680,40 +730,25 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             </div>
           )}
 
-          {/* ACTIVE CAMERA VIEW: Target Framing & Controls */}
+          {/* ACTIVE CAMERA VIEW: Target Framing & Controls (Clean Viewfinder Without Scanning Animation) */}
           {cameraActive && (
             <>
               {/* Scan Toast Feedback Notification */}
               {scanFeedbackToast && (
-                <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-emerald-950/90 border border-emerald-500/60 text-emerald-300 text-xs font-semibold backdrop-blur-md shadow-xl flex items-center gap-1.5 animate-in fade-in slide-in-from-top-2 duration-200">
+                <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-emerald-950/90 border border-emerald-500/60 text-emerald-300 text-xs font-semibold backdrop-blur-md shadow-xl flex items-center gap-1.5">
                   <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   <span className="truncate max-w-[200px]">{scanFeedbackToast}</span>
                 </div>
               )}
 
-              {/* Viewfinder Target Framing & Laser Scanning Beam */}
+              {/* Viewfinder Target Framing - Clean Static Reticle */}
               <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center p-4 sm:p-6 z-10">
-                <div 
-                  className={`relative w-full max-w-[260px] sm:max-w-md aspect-[16/9] rounded-2xl transition-all duration-300 ${
-                    isTargetLocked
-                      ? 'border-2 border-emerald-400 bg-emerald-500/15 shadow-[0_0_24px_#10b981]'
-                      : 'border border-blue-500/30'
-                  }`}
-                >
-                  {/* Corner brackets */}
-                  <div className={`absolute -top-1 -left-1 w-5 sm:w-6 h-5 sm:h-6 border-t-2 border-l-2 rounded-tl-lg transition-colors ${isTargetLocked ? 'border-emerald-300 shadow-[0_0_8px_#10b981]' : 'border-blue-400'}`} />
-                  <div className={`absolute -top-1 -right-1 w-5 sm:w-6 h-5 sm:h-6 border-t-2 border-r-2 rounded-tr-lg transition-colors ${isTargetLocked ? 'border-emerald-300 shadow-[0_0_8px_#10b981]' : 'border-blue-400'}`} />
-                  <div className={`absolute -bottom-1 -left-1 w-5 sm:w-6 h-5 sm:h-6 border-b-2 border-l-2 rounded-bl-lg transition-colors ${isTargetLocked ? 'border-emerald-300 shadow-[0_0_8px_#10b981]' : 'border-blue-400'}`} />
-                  <div className={`absolute -bottom-1 -right-1 w-5 sm:w-6 h-5 sm:h-6 border-b-2 border-r-2 rounded-br-lg transition-colors ${isTargetLocked ? 'border-emerald-300 shadow-[0_0_8px_#10b981]' : 'border-blue-400'}`} />
-
-                  {/* Code locked pulse indicator */}
-                  {isTargetLocked && (
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-950/90 text-emerald-300 border border-emerald-400/80 shadow-lg">
-                        ✓ Code Locked!
-                      </span>
-                    </div>
-                  )}
+                <div className="relative w-full max-w-[260px] sm:max-w-md aspect-[16/9] rounded-2xl border border-blue-500/40 bg-transparent">
+                  {/* Static Corner Brackets */}
+                  <div className="absolute -top-1 -left-1 w-5 sm:w-6 h-5 sm:h-6 border-t-2 border-l-2 rounded-tl-lg border-blue-400" />
+                  <div className="absolute -top-1 -right-1 w-5 sm:w-6 h-5 sm:h-6 border-t-2 border-r-2 rounded-tr-lg border-blue-400" />
+                  <div className="absolute -bottom-1 -left-1 w-5 sm:w-6 h-5 sm:h-6 border-b-2 border-l-2 rounded-bl-lg border-blue-400" />
+                  <div className="absolute -bottom-1 -right-1 w-5 sm:w-6 h-5 sm:h-6 border-b-2 border-r-2 rounded-br-lg border-blue-400" />
                 </div>
 
                 {/* Status Guidance Pill below frame */}
@@ -975,15 +1010,47 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     <span className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
                       <CheckCircle className="w-4 h-4 shrink-0" />
                       <span>
-                        Detected via {uploadDetectionSource === 'barcode' ? 'QR / Barcode Scan' : 'Label OCR'}
+                        Detected via {uploadDetectionSource === 'barcode' ? 'Universal Barcode/QR Engine' : 'High-Accuracy Label OCR'}
                       </span>
                     </span>
-                    <span className="text-[10px] text-slate-400 font-mono">
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-900/60 text-emerald-300 font-mono border border-emerald-700/50">
                       Ready to track
                     </span>
                   </div>
 
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  {/* Multiple candidate switcher if label contained multiple barcodes/IDs */}
+                  {uploadCandidatesList.length > 1 && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>Codes Detected in Label ({uploadCandidatesList.length}):</span>
+                        <span className="text-[10px] text-cyan-400 font-medium">Tap to select</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {uploadCandidatesList.map((cand) => (
+                          <button
+                            key={cand.id}
+                            type="button"
+                            onClick={() => {
+                              setUploadCandidateId(cand.id);
+                              setUploadDetectionSource(cand.source);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-xl text-xs font-mono transition-all flex items-center gap-1.5 border ${
+                              uploadCandidateId === cand.id
+                                ? 'bg-blue-600 text-white border-blue-400 shadow-md font-bold'
+                                : 'bg-slate-900/90 text-slate-300 border-slate-700 hover:border-slate-500'
+                            }`}
+                          >
+                            <span>{cand.id}</span>
+                            <span className="text-[9px] px-1 py-0.2 rounded bg-black/40 text-slate-300 font-sans">
+                              {cand.type.replace(/_/g, ' ')}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
                     <input
                       type="text"
                       value={uploadCandidateId}
@@ -992,7 +1059,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     />
                     <button
                       onClick={() => onScanComplete(uploadCandidateId, uploadDetectionSource === 'barcode' ? 'CODE_128' : 'OCR_LABEL')}
-                      className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold min-h-[44px] transition-colors flex items-center justify-center gap-1.5"
+                      className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold min-h-[44px] transition-colors flex items-center justify-center gap-1.5 shadow-md shadow-blue-500/20"
                     >
                       <span>Track Now</span>
                       <ArrowRight className="w-4 h-4" />
@@ -1039,13 +1106,23 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               <CheckCircle className="w-5 h-5 text-emerald-400" />
             </div>
             <div className="min-w-0 flex-1">
-              <span className="text-[10px] sm:text-[11px] font-semibold text-blue-400 uppercase tracking-wider block">
-                {detectedCandidate.source === 'ocr'
-                  ? 'Label OCR Extracted'
-                  : /qr/i.test(detectedCandidate.format)
-                  ? 'QR Code Decoded'
-                  : 'Barcode Decoded'}
-              </span>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] sm:text-[11px] font-semibold text-blue-400 uppercase tracking-wider block">
+                  {detectedCandidate.source === 'ocr'
+                    ? 'Label OCR Extracted'
+                    : detectedCandidate.format}
+                </span>
+                {detectedCandidate.confidence !== undefined && (
+                  <span className="text-[9px] px-1.5 py-0.2 rounded font-mono bg-blue-900/60 text-blue-300 border border-blue-700/50">
+                    {Math.round(detectedCandidate.confidence * 100)}% Match
+                  </span>
+                )}
+                {detectedCandidate.extractedType && (
+                  <span className="text-[9px] px-1.5 py-0.2 rounded font-sans bg-slate-800 text-slate-300 border border-slate-700">
+                    {detectedCandidate.extractedType.replace(/_/g, ' ')}
+                  </span>
+                )}
+              </div>
               <span className="text-sm sm:text-base md:text-lg font-mono font-bold text-white tracking-wide break-all block">
                 {detectedCandidate.id}
               </span>

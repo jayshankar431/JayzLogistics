@@ -7,9 +7,7 @@ import {
   Vibrate,
   Zap,
   Camera,
-  Trash2,
-  Server,
-  CheckCircle
+  Trash2
 } from 'lucide-react';
 
 interface SettingsViewProps {
@@ -176,20 +174,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Real Backend Verification Information - Zero API Keys */}
-        <div className="p-4 sm:p-5 rounded-2xl bg-blue-950/20 border border-blue-800/30 space-y-2.5 sm:space-y-3 min-w-0">
-          <div className="flex items-center gap-2 text-xs font-bold text-blue-400 uppercase tracking-wider">
-            <Server className="w-4 h-4 shrink-0" />
-            <span className="truncate">Official Carrier Tracking Source — Zero API Keys</span>
-          </div>
-          <p className="text-xs text-slate-300 leading-relaxed break-words">
-            The application executes server-side queries via <code>/api/track/:id</code> directly against official public Ekart Logistics web endpoints. All barcode scanning, OCR text recognition, Code 128 rendering, and exports operate 100% locally in your browser with zero external API keys or paid subscriptions.
-          </p>
-          <div className="flex items-center gap-2 text-[11px] text-slate-400">
-            <CheckCircle className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="break-words">Zero API keys • Direct official public courier endpoints • Zero fabricated data</span>
-          </div>
-        </div>
+
 
         {/* Clear Data & Reset */}
         <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">

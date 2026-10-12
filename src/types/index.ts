@@ -65,3 +65,40 @@ export interface AppSettings {
 }
 
 export type AppTab = 'scanner' | 'manual' | 'history' | 'barcode' | 'settings';
+
+export interface BoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface DecodedBarcode {
+  rawValue: string;
+  normalizedId: string;
+  format: string;
+  confidence: number;
+  boundingBox?: BoundingBox | null;
+  cornerPoints?: Point[] | null;
+  timestamp: number;
+  source: 'barcode' | 'ocr';
+  extractedType?: string;
+  rawPayload?: string;
+  checksumValid?: boolean;
+}
+
+export interface ScanResult {
+  text: string;
+  format: string;
+  source: 'barcode' | 'ocr';
+  confidence?: number;
+  boundingBox?: BoundingBox | null;
+  cornerPoints?: Point[] | null;
+  timestamp?: number;
+  allCandidates?: DecodedBarcode[];
+}

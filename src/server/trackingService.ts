@@ -98,6 +98,18 @@ export function validateTrackingId(rawId: string): {
   if (/^EKART[A-Z0-9]+$/i.test(normalized)) {
     return { valid: true, normalizedId: normalized, type: 'EKART_NAMED_AWB' };
   }
+  if (/^[A-Z]{2}\d{9}IN$/i.test(normalized)) {
+    return { valid: true, normalizedId: normalized, type: 'SPEED_POST_AWB' };
+  }
+  if (/^1\d{11,13}$/.test(normalized)) {
+    return { valid: true, normalizedId: normalized, type: 'DELHIVERY_AWB' };
+  }
+  if (/^\d{13}$/.test(normalized)) {
+    return { valid: true, normalizedId: normalized, type: 'EAN_13_BARCODE' };
+  }
+  if (/^\d{12}$/.test(normalized)) {
+    return { valid: true, normalizedId: normalized, type: 'UPC_A_BARCODE' };
+  }
 
   // Broad Courier/AWB match (allow any alphanumeric 5-32 characters so real scanned parcel is never blocked)
   if (/^[A-Z0-9]{5,32}$/i.test(normalized)) {

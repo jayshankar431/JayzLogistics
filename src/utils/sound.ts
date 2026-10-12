@@ -19,11 +19,32 @@ function getAudioContext(): AudioContext | null {
   return audioCtx;
 }
 
+const SUCCESS_SOUND_URL = 'https://res.cloudinary.com/dsfcu9y1h/video/upload/v1791809928/fahhh_KcgAXfs_tkpbnt.mp3';
+const LOCAL_SUCCESS_SOUND_URL = '/sounds/scan-success.mp3';
+
+let successAudio: HTMLAudioElement | null = null;
+
+function getSuccessAudio(): HTMLAudioElement | null {
+  if (typeof window === 'undefined') return null;
+  if (!successAudio) {
+    try {
+      successAudio = new Audio(LOCAL_SUCCESS_SOUND_URL);
+      successAudio.preload = 'auto';
+      successAudio.onerror = () => {
+        if (successAudio && successAudio.src !== SUCCESS_SOUND_URL) {
+          successAudio.src = SUCCESS_SOUND_URL;
+          successAudio.load();
+        }
+      };
+    } catch (_) {}
+  }
+  return successAudio;
+}
+
 /**
- * Play a positive scanner beep (higher pitch dual-tone chime)
+ * Play synthesized chime fallback
  */
-export function playSuccessSound(enabled = true) {
-  if (!enabled) return;
+function playSyntheticSuccessChime() {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
@@ -48,6 +69,32 @@ export function playSuccessSound(enabled = true) {
   } catch (e) {
     console.debug('Audio play prevented:', e);
   }
+}
+
+/**
+ * Play scan success sound requested by user (MP3 with fallback)
+ */
+export function playSuccessSound(enabled = true) {
+  if (!enabled) return;
+
+  try {
+    const audio = getSuccessAudio();
+    if (audio) {
+      audio.currentTime = 0;
+      const promise = audio.play();
+      if (promise !== undefined) {
+        promise.catch((err) => {
+          console.debug('Audio play blocked or error, fallback to chime:', err);
+          playSyntheticSuccessChime();
+        });
+      }
+      return;
+    }
+  } catch (e) {
+    console.debug('HTMLAudio playback failed:', e);
+  }
+
+  playSyntheticSuccessChime();
 }
 
 /**
