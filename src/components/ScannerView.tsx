@@ -34,6 +34,7 @@ interface ScannerViewProps {
   autoTrackOnScan: boolean;
   soundEnabled?: boolean;
   onToggleSound?: () => void;
+  startCameraTrigger?: number;
 }
 
 type ScanMode = 'camera-barcode' | 'camera-ocr' | 'gallery-upload';
@@ -45,7 +46,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   preferredCamera,
   autoTrackOnScan,
   soundEnabled = true,
-  onToggleSound
+  onToggleSound,
+  startCameraTrigger = 0
 }) => {
   const [scanMode, setScanMode] = useState<ScanMode>('camera-barcode');
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>(preferredCamera);
@@ -297,7 +299,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     }, 150);
   }, [startCamera, stopCamera]);
 
-  // Camera starts only when user explicitly taps "Open Camera Scanner" - no automatic opening on app load
+  // Camera starts automatically whenever user clicks "Scan" (bottom nav, scan button, or rescan action)
+  useEffect(() => {
+    if (startCameraTrigger > 0) {
+      if (scanMode === 'gallery-upload') {
+        setScanMode('camera-barcode');
+      }
+      startCamera();
+    }
+  }, [startCameraTrigger, startCamera]);
 
   // Cleanup camera stream when switching to gallery upload tab
   useEffect(() => {
@@ -480,7 +490,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       {/* Scanning Mode Navigation Tabs - Fully responsive on 320px+ with zero overflow */}
       <div className="grid grid-cols-3 p-1 rounded-2xl bg-slate-900/90 border border-slate-800/80 w-full max-w-md mx-auto gap-1">
         <button
-          onClick={() => setScanMode('camera-barcode')}
+          onClick={() => {
+            setScanMode('camera-barcode');
+            if (!cameraActive) startCamera();
+          }}
           className={`flex items-center justify-center gap-1 sm:gap-1.5 py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-semibold min-h-[44px] transition-all truncate ${
             scanMode === 'camera-barcode'
               ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20 font-bold'
@@ -493,7 +506,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         </button>
 
         <button
-          onClick={() => setScanMode('camera-ocr')}
+          onClick={() => {
+            setScanMode('camera-ocr');
+            if (!cameraActive) startCamera();
+          }}
           className={`flex items-center justify-center gap-1 sm:gap-1.5 py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-semibold min-h-[44px] transition-all truncate ${
             scanMode === 'camera-ocr'
               ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20 font-bold'
@@ -505,7 +521,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         </button>
 
         <button
-          onClick={() => setScanMode('gallery-upload')}
+          onClick={() => {
+            setScanMode('gallery-upload');
+            stopCamera();
+          }}
           className={`flex items-center justify-center gap-1 sm:gap-1.5 py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-semibold min-h-[44px] transition-all truncate ${
             scanMode === 'gallery-upload'
               ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20 font-bold'
@@ -687,15 +706,13 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   <div className={`absolute -bottom-1 -left-1 w-5 sm:w-6 h-5 sm:h-6 border-b-2 border-l-2 rounded-bl-lg transition-colors ${isTargetLocked ? 'border-emerald-300 shadow-[0_0_8px_#10b981]' : 'border-blue-400'}`} />
                   <div className={`absolute -bottom-1 -right-1 w-5 sm:w-6 h-5 sm:h-6 border-b-2 border-r-2 rounded-br-lg transition-colors ${isTargetLocked ? 'border-emerald-300 shadow-[0_0_8px_#10b981]' : 'border-blue-400'}`} />
 
-                  {/* Animated Laser Scanning Sweep or Target Lock Pulse */}
-                  {isTargetLocked ? (
+                  {/* Code locked pulse indicator */}
+                  {isTargetLocked && (
                     <div className="absolute inset-0 flex items-center justify-center">
                       <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-950/90 text-emerald-300 border border-emerald-400/80 shadow-lg">
                         ✓ Code Locked!
                       </span>
                     </div>
-                  ) : (
-                    <div className="absolute inset-x-2 h-0.5 bg-gradient-to-r from-transparent via-cyan-400 to-transparent shadow-[0_0_12px_#06b6d4] animate-[scanLaser_2s_ease-in-out_infinite]" />
                   )}
                 </div>
 
@@ -897,41 +914,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         </div>
       )}
 
-      {/* SUPPORTED PARCEL BARCODES & RECOGNITION STATUS STRIP */}
-      {(scanMode === 'camera-barcode' || scanMode === 'camera-ocr') && (
-        <div className="p-3 sm:p-4 rounded-2xl bg-[#0e1422] border border-slate-800/80 shadow-md space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-slate-300 flex items-center gap-2">
-              <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-              </span>
-              <span>Live Scanning Engine Active</span>
-            </span>
-            <span className="text-[11px] text-cyan-400 font-mono">
-              Dual-ROI & Auto-Contrast Enabled
-            </span>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <span className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-blue-950/70 border border-blue-800/50 text-blue-300">
-              Flipkart AWB (FMPC)
-            </span>
-            <span className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-cyan-950/70 border border-cyan-800/50 text-cyan-300">
-              Ekart QR Code
-            </span>
-            <span className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-emerald-950/70 border border-emerald-800/50 text-emerald-300">
-              Prepaid (FMPP)
-            </span>
-            <span className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-indigo-950/70 border border-indigo-800/50 text-indigo-300">
-              Order ID (OD...)
-            </span>
-            <span className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-slate-800/80 border border-slate-700 text-slate-300">
-              Code 128 / EAN / UPC
-            </span>
-          </div>
-        </div>
-      )}
 
       {/* GALLERY IMAGE UPLOAD VIEW */}
       {scanMode === 'gallery-upload' && (

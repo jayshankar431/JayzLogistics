@@ -34,6 +34,7 @@ export default function App() {
   const [activeTrackingResult, setActiveTrackingResult] = useState<TrackingResult | null>(null);
   const [isTrackingLoading, setIsTrackingLoading] = useState(false);
   const [selectedBarcodeId, setSelectedBarcodeId] = useState<string>('');
+  const [cameraTrigger, setCameraTrigger] = useState(0);
 
   // PWA Install prompt state
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
@@ -165,14 +166,17 @@ export default function App() {
   };
 
   // Reset to scanner view / go home
-  const handleResetScanner = () => {
+  const handleResetScanner = (autoStartCamera = false) => {
     setActiveTrackingResult(null);
     saveActiveSession(null);
     setActiveTab('scanner');
+    if (autoStartCamera) {
+      setCameraTrigger((prev) => prev + 1);
+    }
   };
 
   const handleGoHome = () => {
-    handleResetScanner();
+    handleResetScanner(false);
   };
 
   return (
@@ -187,10 +191,11 @@ export default function App() {
       <Navbar
         activeTab={activeTab}
         onTabChange={(tab) => {
-          if (tab === 'scanner' && (activeTrackingResult || isTrackingLoading)) {
-            handleResetScanner();
+          if (tab === 'scanner') {
+            handleResetScanner(true);
+          } else {
+            setActiveTab(tab);
           }
-          setActiveTab(tab);
         }}
         onGoHome={handleGoHome}
         soundEnabled={settings.soundEnabled}
@@ -212,8 +217,8 @@ export default function App() {
                 handleInitiateTracking(activeTrackingResult.trackingId);
               }
             }}
-            onRescan={handleResetScanner}
-            onBack={handleResetScanner}
+            onRescan={() => handleResetScanner(true)}
+            onBack={() => handleResetScanner(false)}
           />
         ) : activeTab === 'scanner' ? (
           <ScannerView
@@ -230,6 +235,7 @@ export default function App() {
             autoTrackOnScan={settings.autoTrackOnScan}
             soundEnabled={settings.soundEnabled}
             onToggleSound={handleToggleSound}
+            startCameraTrigger={cameraTrigger}
           />
         ) : null}
 
